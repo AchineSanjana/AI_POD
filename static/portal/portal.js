@@ -2,6 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const accountSessionKey = 'aipod-account-session';
   const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null, paddleCatalog: null, paddlePrices: {}, paddleToken: null };
   const activeTenant = () => state.activeBusiness?.tenant_id || state.account?.tenant_id;
   const activePublicKey = () => state.activeBusiness?.public_key || null;
@@ -63,20 +64,30 @@
     node.hidden = !message;
   }
 
-  async function authenticate(email, password) {
-    const login = await request('/v1/accounts/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    state.token = login.access_token;
+  function updateOverviewActions() {
+    const needsPlan = !state.account?.public_key;
+    $('noticeText').textContent = needsPlan
+      ? 'Your workspace is ready. Choose a plan to activate API access, then connect your data.'
+      : 'Your workspace is ready. Continue setup to connect your data and recommendations.';
+    for (const id of ['overviewPrimaryAction', 'overviewGuideAction']) {
+      const action = $(id);
+      action.dataset.view = needsPlan ? 'usage' : 'setup';
+      action.textContent = needsPlan ? 'Choose a plan →' : id === 'overviewGuideAction' ? 'Open setup guide →' : 'Continue setup →';
+    }
+  }
+
+  async function openWorkspace(token, email) {
+    state.token = token;
     state.email = email;
     try {
       state.account = await request('/v1/accounts/me');
       await loadBusinesses();
     } catch (error) {
       state.token = null;
+      sessionStorage.removeItem(accountSessionKey);
       throw error;
     }
+    sessionStorage.setItem(accountSessionKey, JSON.stringify({ token, email }));
     $('authScreen').hidden = true;
     $('appScreen').hidden = false;
     $('skipLink').setAttribute('href', '#appMain');
@@ -87,8 +98,10 @@
     $('activateTrial').hidden = true;
     $('trialActivationStatus').textContent = state.account.public_key
       ? 'This workspace already has API keys' : 'Choose a trial to receive API keys';
+    updateOverviewActions();
     renderExamples();
-    showView('overview');
+    const requestedView = location.hash.slice(1);
+    showView(viewLabels[requestedView] ? requestedView : 'overview');
     loadUsage();
     loadTrialAvailability();
     if (sessionStorage.getItem('aipod-paddle-pending')) {
@@ -96,6 +109,25 @@
       $('checkoutStatus').textContent = 'Checking Paddle’s server payment notification…';
       checkPayment();
     }
+  }
+
+  async function authenticate(email, password) {
+    const login = await request('/v1/accounts/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    await openWorkspace(login.access_token, email);
+  }
+
+  function restoreAccountSession() {
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(accountSessionKey) || 'null'); }
+    catch { sessionStorage.removeItem(accountSessionKey); }
+    if (!saved?.token || !saved?.email) return;
+    openWorkspace(saved.token, saved.email).catch(() => {
+      sessionStorage.removeItem(accountSessionKey);
+      setTab('login');
+    });
   }
 
   async function loadTrialAvailability() {
@@ -154,8 +186,8 @@
       try {
         await authenticate(email, password);
         if (!created.private_key) {
-          showView('usage');
-          toast('Workspace created. Choose a trial to receive API keys.');
+          showView('overview');
+          toast('Workspace created. Choose a plan to activate API access.');
         }
       } catch (error) {
         setFormError('signupError', `Workspace created. Sign in to choose a package. ${error.message}`);
@@ -203,6 +235,7 @@
     state.candidateConfig = null;
     state.paddleCatalog = null;
     state.paddlePrices = {};
+    sessionStorage.removeItem(accountSessionKey);
     sessionStorage.removeItem('aipod-paddle-pending');
     clearTimeout(trainingTimer);
     $('privateKeyInput').value = '';
@@ -573,6 +606,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
       if (grant.tenant_id !== state.account.tenant_id) throw new Error('Trial tenant mismatch.');
       state.privateKey = grant.private_key;
       state.account.public_key = grant.public_key;
+      updateOverviewActions();
       $('publicKeyDisplay').textContent = grant.public_key;
       $('settingsPublicKey').textContent = grant.public_key;
       $('trialActivationStatus').textContent = `Trial ends ${new Date(grant.trial_expires_at).toLocaleString()}`;
@@ -641,7 +675,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
         Paddle.Environment.set(catalog.environment);
         Paddle.Initialize({ token: catalog.client_token, eventCallback: (data) => {
           if (data.name === 'checkout.completed') {
-            $('checkoutStatus').textContent = 'Checkout completed. Waiting for Paddle’s verified webhook…';
+            window.location.assign('/welcome');
           }
         }});
         state.paddleToken = catalog.client_token;
@@ -710,6 +744,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
       if (result.keys_issued) {
         state.privateKey = result.private_key;
         state.account.public_key = result.public_key;
+        updateOverviewActions();
         showKeyDialog(result.private_key, result.public_key);
       }
       await loadBusinesses();
@@ -788,4 +823,5 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());
   document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));
   document.querySelectorAll('[data-copy]').forEach((button) => button.addEventListener('click', () => copyValue(button.dataset.copy)));
+  restoreAccountSession();
 })();

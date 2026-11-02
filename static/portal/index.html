@@ -93,10 +93,10 @@
       </nav>
 
       <main id="appMain" class="content" tabindex="-1">
-        <div id="notice" class="notice" role="status"><span class="notice-icon" aria-hidden="true">i</span><span><strong>Billing is in preparation.</strong> Live checkout is not available yet. Free-trial activation requires the billing service to be connected.</span></div>
+        <div id="notice" class="notice" role="status"><span class="notice-icon" aria-hidden="true">i</span><span id="noticeText"></span></div>
 
         <section id="view-overview" class="view" aria-labelledby="overviewTitle">
-          <div class="page-heading"><div><span class="eyebrow eyebrow-dark">YOUR WORKSPACE</span><h1 id="overviewTitle">Good to see you, <span id="welcomeName">there</span>.</h1><p>Everything you need to get recommendations into your product.</p></div><button class="button button-outline" type="button" data-view="setup">Continue setup <span aria-hidden="true">→</span></button></div>
+          <div class="page-heading"><div><span class="eyebrow eyebrow-dark">YOUR WORKSPACE</span><h1 id="overviewTitle">Good to see you, <span id="welcomeName">there</span>.</h1><p>Everything you need to get recommendations into your product.</p></div><button id="overviewPrimaryAction" class="button button-outline" type="button" data-view="setup">Continue setup <span aria-hidden="true">→</span></button></div>
           <div class="summary-grid">
             <article class="summary-card"><span class="summary-icon indigo" aria-hidden="true">◇</span><span class="summary-label">Model status</span><strong id="modelSummary">Connect your API key</strong><span id="modelSummarySub" class="summary-sub">Check your tenant's training status</span></article>
             <article class="summary-card"><span class="summary-icon teal" aria-hidden="true">↗</span><span class="summary-label">Personalized responses</span><strong id="recommendationSummary">—</strong><span class="summary-sub">Current billing period, if available</span></article>
@@ -105,7 +105,7 @@
           <div class="two-column">
             <article class="panel"><div class="panel-heading"><div><span class="section-kicker">NEXT STEPS</span><h2>Go from data to discovery</h2></div><span class="panel-badge">3 steps</span></div>
               <ol class="checklist"><li><span class="check-number">1</span><div><strong>Secure your API keys</strong><p>Keep your private key on your server. Your public key can be used in a storefront.</p></div></li><li><span class="check-number">2</span><div><strong>Upload and train</strong><p>Prepare a CSV dataset using the onboarding flow, then train your tenant model.</p></div></li><li><span class="check-number">3</span><div><strong>Connect recommendations</strong><p>Call the API or add the browser SDK to your customer experience.</p></div></li></ol>
-              <button class="button button-primary" type="button" data-view="setup">Open setup guide <span aria-hidden="true">→</span></button>
+              <button id="overviewGuideAction" class="button button-primary" type="button" data-view="setup">Open setup guide <span aria-hidden="true">→</span></button>
             </article>
             <article class="panel accent-panel"><span class="section-kicker">YOUR TENANT</span><h2>A dedicated space for your data.</h2><p>Your catalog, interactions and trained model are associated with this tenant ID. Include your API key on requests so the engine serves the right recommendations.</p><div class="tenant-box"><span>Tenant ID</span><strong id="overviewTenant">—</strong><button class="copy-button" type="button" data-copy="tenant">Copy</button></div><button class="inline-link" type="button" data-view="integration">See integration steps <span aria-hidden="true">→</span></button></article>
           </div>
