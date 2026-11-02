@@ -192,10 +192,11 @@ def handle_subscription_event(conn: Any, event: VerifiedPaddleEvent) -> str:
                 (intent_id,),
             ).fetchone()
             if intent:
-                if intent["price_id"] != price_id or (intent["subscription_id"] and
-                                                    intent["subscription_id"] != subscription_id):
+                if intent["subscription_id"] and intent["subscription_id"] != subscription_id:
                     raise HTTPException(status_code=409, detail="Paddle subscription does not match checkout intent")
                 if intent["status"] == "pending":
+                    if intent["price_id"] != price_id:
+                        raise HTTPException(status_code=409, detail="Paddle subscription does not match checkout intent")
                     conn.execute(
                         "UPDATE paddle_checkout_intents SET status = 'trialing', "
                         "subscription_id = %s, last_event_at = %s, updated_at = NOW() "
