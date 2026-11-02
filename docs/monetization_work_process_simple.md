@@ -1,4 +1,4 @@
-# AI-POD monetization: how the work was done
+# AI-POD monetization work process
 
 **Plain-English project guide | Sandbox status: tested | 3 November 2026**
 
@@ -14,7 +14,7 @@ This work has been tested in **Paddle sandbox**. Sandbox uses test cards and doe
 2. The owner opens **Usage & plans** and chooses Starter, Pro, or Advanced. They can switch between monthly and annual billing.
 3. The page asks Paddle for a price preview. Paddle chooses the local currency and returns the displayed total. The page does not calculate that total.
 4. **Subscribe** opens Paddle's one-page checkout overlay. Paddle handles the card details. On completion, the browser goes to **Welcome**.
-5. Paddle sends signed webhook messages to our server. Our server checks the signature, then saves the customer, subscription, and transaction state in PostgreSQL.
+5. Paddle sends signed webhook messages to our server. Our server checks the signature, then saves the customer, subscription, and transaction link in PostgreSQL.
 6. The account receives access only after the verified server message confirms an active or trialing subscription. AI-POD then issues the company's public website key and private backend key.
 7. Later, the owner can use **Manage subscription** to open Paddle's separate, hosted customer portal for billing changes and invoices.
 
@@ -34,7 +34,7 @@ We created one Paddle product for each tier and attached monthly and annual pric
 | --- | ---: | ---: | --- |
 | Starter | $10 | $100 | 100,000 personalized results and 1,000,000 accepted events |
 | Pro | $40 | $400 | 1,000,000 personalized results and 10,000,000 accepted events |
-| Advanced | $120 | $1,200 | Larger tier; confirm its exact limits before a live offer |
+| Advanced | $120 | $1,200 | 5,000,000 personalized results and 50,000,000 accepted events |
 
 Paddle also has UK, Ireland, and Australia price overrides. The full country values and Paddle IDs are in `docs/paddle_sandbox_catalog.md`. The pricing page uses Paddle's returned localized totals.
 
@@ -96,6 +96,13 @@ One upgrade webhook first failed with HTTP 409 because the handler still expecte
 6. Run a controlled live test only after the above steps are approved.
 
 **Keep the sandbox products, prices, notification destination, customers, subscriptions, transactions, and database rows. They are part of the test system's working state.**
+
+## How to verify the flow yourself
+
+1. Open the AI-POD Usage & plans tab. Check the three tiers, monthly/yearly switch, and Paddle's displayed local totals.
+2. In Paddle sandbox, open Events > Notifications. Check that the subscription and transaction notifications show successful delivery. A failed historical delivery can remain visible after a successful replay.
+3. In PostgreSQL, compare the subscribed company's record in the paddle_subscriptions table with its tenant_entitlements record. The plan, status, and access limits should agree.
+4. Sign in as the company that owns the Paddle subscription before selecting Manage subscription. This opens Paddle's separate billing portal. A different company account should not get that portal link.
 
 ## Where the implementation lives
 

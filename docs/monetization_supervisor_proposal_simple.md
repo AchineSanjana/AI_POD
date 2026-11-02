@@ -1,4 +1,4 @@
-# AI-POD monetization proposal and presentation guide
+# AI-POD monetization proposal
 
 **Supervisor briefing | Simple English | 3 November 2026**
 
@@ -69,35 +69,35 @@ Use these short lines as a five-minute talk. You can read them almost as written
 
 ### Step 1 - Start with the goal
 
-Say: **"My part was the monetization flow. I wanted a company to choose a plan, complete checkout, and get the right API access."**
+Say: **"My part was monetization: choosing a plan, completing checkout, and granting the right API access."**
 
 ### Step 2 - Show the customer path
 
-Say: **"The company signs in, chooses Starter, Pro, or Advanced, and selects monthly or yearly billing. Paddle shows the local price and opens checkout."**
+Say: **"A company signs in, picks a tier and billing cycle, sees a local price, and opens Paddle checkout."**
 
 Show: the Usage & plans tab and the Subscribe button.
 
 ### Step 3 - Explain the server check
 
-Say: **"After checkout, Paddle sends a signed message to our server. We check that message before saving the plan. The browser alone cannot turn on paid access."**
+Say: **"Paddle sends a signed message. Our server checks it before saving the plan and granting access."**
 
 Show: the simple flow above or the webhook/database section of the work-process guide.
 
 ### Step 4 - Explain subscription changes
 
-Say: **"I tested an upgrade, a future cancellation, and an immediate cancellation. A future cancellation keeps access until the end date. An immediate cancellation removes paid access."**
+Say: **"I tested an upgrade and both cancellation types. Future cancellation keeps access; immediate cancellation removes it."**
 
 ### Step 5 - Explain the billing portal
 
-Say: **"The AI-POD workspace and Paddle's customer portal are separate. The customer portal is for payment methods, cancellations, and invoices. It opens only for the company that owns the subscription."**
+Say: **"AI-POD is the product workspace. Paddle's separate portal handles billing for the subscribed company."**
 
 ### Step 6 - Give the evidence
 
-Say: **"The successful sandbox checkout created a transaction and subscription, the webhooks returned success, and the database showed the correct plan. A declined card did not grant access."**
+Say: **"Successful sandbox checkout saved the right plan through a verified webhook. A declined card gave no access."**
 
 ### Step 7 - End with the next decision
 
-Say: **"The sandbox flow works. Before live payments, we need approved prices and trial rules, a stable domain, a verified live Paddle account, and final operations checks."**
+Say: **"The sandbox flow works. Live payments still need approved prices, a stable domain, and final operations checks."**
 
 ## Simple answers to likely questions
 
