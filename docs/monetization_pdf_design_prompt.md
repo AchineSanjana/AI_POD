@@ -12,6 +12,18 @@ remaining decisions, and a short speaking guide.
   wording simple enough to explain aloud.
 - Clearly label the work as **Paddle sandbox tested**, not live or approved for
   real payments.
+- Compare Starter, Pro, Advanced, and Enterprise. Label Enterprise as a custom
+  proposal with no Paddle price, fixed limits, or automatic checkout. Explain
+  the practical benefit and intended buyer of each tier.
+- Define an accepted tracking event with a view-plus-click example, distinguish
+  it from Paddle webhook events, and define a personalized response. State that
+  the event allowances are not automatic overage charges or hard caps today.
+- Explain that the current annual price gets the same numeric allowance for
+  its yearly billing period as the monthly price gets for its monthly period;
+  flag this as a commercial rule to approve before live sales.
+- Include direct, short answers to likely supervisor questions about buyers,
+  package differences, trials, pricing, events, quotas, upgrades,
+  cancellations, Enterprise, evidence, costs, and remaining launch work.
 - Keep the 7-day card-required Paddle trial distinct from the proposed 14-day
   cardless evaluation. Prices are sandbox starting values awaiting approval.
 - Explain that AI-POD and Paddle have separate portals. A Paddle customer portal

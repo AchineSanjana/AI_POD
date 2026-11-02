@@ -135,8 +135,11 @@ def box(value: str) -> Table:
 
 def table(rows: list[list[str]]) -> Table:
     n = len(rows[0])
-    widths = ({2: [.30, .70], 3: [.20, .20, .60], 4: [.18, .17, .17, .48]}
-              .get(n, [1 / n] * n))
+    if n == 4 and rows[0][0] in {"Package", "Plan"} and "tracking events" in rows[0][-1].lower():
+        widths = [.17, .29, .27, .27]
+    else:
+        widths = ({2: [.30, .70], 3: [.20, .20, .60], 4: [.18, .17, .17, .48]}
+                  .get(n, [1 / n] * n))
     cells = [
         [Paragraph(inline(text), S["cell_head"] if row_i == 0 else
                    S["cell_bold"] if col_i == 0 else S["cell"])
@@ -161,17 +164,16 @@ def cover(title: str, supervisor: bool) -> list:
     if supervisor:
         purpose = ("A clear proposal for how AI-POD will sell API access, what the "
                    "sandbox test proved, and what must be decided before launch.")
-        summary = ("Three subscription tiers are implemented in Paddle sandbox. "
-                   "Checkout, signed fulfillment, plan changes, and cancellation "
-                   "rules were tested. This gives customers a clear route from sign-up "
-                   "to API access.")
-        facts = [("CATALOG", "3 tiers"), ("BILLING", "2 cycles"), ("STATUS", "Sandbox tested")]
+        summary = ("Starter, Pro, and Advanced have priced Paddle sandbox checkout. "
+                   "Enterprise is a custom proposal. Checkout, signed fulfillment, "
+                   "plan changes, and cancellation rules were tested with sandbox data.")
+        facts = [("CHECKOUT", "3 tiers"), ("CUSTOM", "Enterprise"), ("STATUS", "Sandbox tested")]
     else:
         purpose = ("A practical explanation of the customer journey, the tools used, "
                    "and the results of the Paddle sandbox test.")
         summary = ("The customer chooses a plan and pays in Paddle. A verified webhook "
                    "updates PostgreSQL. AI-POD then grants access that matches the subscription.")
-        facts = [("CATALOG", "3 tiers"), ("CHECKOUT", "Paddle"), ("ACCESS", "Verified")]
+        facts = [("CHECKOUT", "3 tiers"), ("CUSTOM", "Enterprise"), ("ACCESS", "Verified")]
     story = [
         Spacer(1, 10),
         Paragraph("AI-POD  /  PROJECT REPORT", S["brand"]),
@@ -249,8 +251,8 @@ def body(lines: list[str], supervisor: bool) -> list:
             continue
         if line.startswith("## "):
             heading = line[3:]
-            story.append(PageBreak() if supervisor and heading == "How to explain it to the supervisor"
-                         else CondPageBreak(90))
+            story.append(CondPageBreak(220 if supervisor and heading == "How to explain it to the supervisor"
+                                       else 160 if heading == "Supervisor questions and short answers" else 90))
             story.append(Paragraph(inline(heading), S["h1"]))
         elif line.startswith("### "):
             story.append(CondPageBreak(70))
@@ -261,7 +263,8 @@ def body(lines: list[str], supervisor: bool) -> list:
             number, words = line.split(". ", 1)
             story.append(Paragraph(f'<font color="#24558A"><b>{int(number):02d}</b></font>   ' +
                                    inline(words), S["numbered"]))
-        elif line.startswith(("There is also an older", "A separate older idea", "**Keep the sandbox")):
+        elif line.startswith(("There is also an older", "A separate older idea",
+                              "Annual allowance decision:", "**Keep the sandbox")):
             story.extend([box(line), Spacer(1, 8)])
         elif line.startswith(("Paddle references:", "Paddle reference:")):
             story.append(Paragraph(inline(line), S["small"]))
