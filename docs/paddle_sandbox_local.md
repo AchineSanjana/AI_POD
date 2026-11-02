@@ -36,11 +36,12 @@ In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signu
    customer portal sessions; the browser never receives it. The catalog setup
    script `scripts/configure_paddle_sandbox_catalog.ps1` reads the same local
    env file and reuses existing products and prices on a repeat run.
-2. Under **Checkout > Checkout configuration**, set the sandbox default
-   payment link to a deployed HTTPS page on your own domain that loads Paddle.js.
-   Paddle requires a default payment link before checkout can open. The
-   temporary tunnel hostname is not your own domain. Sandbox does not require
-   website approval.
+2. The sandbox default payment link points to the public
+   `/static/paddle-payment-link.html` page through the HTTPS tunnel. This page
+   initializes Paddle.js for transaction links, including payment method
+   updates opened from email. Paddle requires an HTTPS default payment link
+   before checkout can open. Sandbox accepts the temporary tunnel hostname;
+   replace it with your own approved domain before going live.
 3. The persistent URL notification destination for `transaction.completed`,
    `subscription.created`, `subscription.updated`, `subscription.canceled`,
    `customer.created`, and `customer.updated` at

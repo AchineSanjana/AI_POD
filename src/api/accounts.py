@@ -297,6 +297,18 @@ def paddle_catalog(
     return catalog
 
 
+@router.get("/paddle/client-config", summary="Get public Paddle.js sandbox configuration")
+def paddle_client_config(response: Response) -> dict[str, str]:
+    """The browser-safe token lets Paddle open a transaction payment link."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        catalog = get_paddle_catalog()
+    except Exception as exc:
+        logger.warning("Paddle client configuration unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Paddle sandbox checkout is unavailable") from exc
+    return {"environment": catalog["environment"], "client_token": catalog["client_token"]}
+
+
 @router.post("/paddle/checkout", summary="Prepare Paddle sandbox checkout",
              dependencies=[Depends(check_ip_rate_limit(scope="paddle_checkout", limit=10))])
 def paddle_checkout(

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secure payment | AI POD</title>
+  <script src="https://cdn.paddle.com/paddle/v2/paddle.js" defer></script>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #f7f9fc; color: #152238; font: 16px system-ui, sans-serif; }
+    main { max-width: 32rem; padding: 2rem; text-align: center; }
+    a { color: #2155a3; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>AI POD secure payment</h1>
+    <p id="status">Opening Paddle Checkout…</p>
+    <p><a href="/portal/">Return to your account</a></p>
+  </main>
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      const status = document.getElementById('status');
+      if (!new URLSearchParams(location.search).has('_ptxn')) {
+        status.textContent = 'Open this page using a payment link from Paddle.';
+        return;
+      }
+      try {
+        const response = await fetch('/v1/accounts/paddle/client-config', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Paddle Checkout is temporarily unavailable.');
+        const config = await response.json();
+        if (config.environment !== 'sandbox' || !/^test_/.test(config.client_token || '') || !window.Paddle) {
+          throw new Error('Paddle sandbox checkout is not configured.');
+        }
+        Paddle.Environment.set(config.environment);
+        Paddle.Initialize({
+          token: config.client_token,
+          checkout: { settings: { displayMode: 'overlay', variant: 'one-page' } },
+          eventCallback: (event) => {
+            if (event.name === 'checkout.completed') location.assign('/welcome');
+          }
+        });
+        status.textContent = 'Complete your payment in the Paddle window.';
+        // Paddle.js opens the transaction from the _ptxn query parameter.
+      } catch (error) {
+        status.textContent = error.message || 'Could not open Paddle Checkout.';
+      }
+    });
+  </script>
+</body>
+</html>
