@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from billing_service.paddle import PLAN_LIMITS, checkout_config, verify_signature
+from billing_service.paddle import PLAN_LIMITS, catalog_config, checkout_config, verify_signature
 
 app = FastAPI(title="AI-POD Billing Read API", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -39,6 +39,7 @@ class BusinessLink(BaseModel):
 
 class SandboxCheckoutRequest(BaseModel):
     plan_code: str
+    interval: str = "month"
 
 
 def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
@@ -47,6 +48,14 @@ def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
         raise HTTPException(status_code=503, detail="Billing service is not configured")
     if not x_internal_token or not hmac.compare_digest(x_internal_token, expected):
         raise HTTPException(status_code=401, detail="Invalid internal token")
+
+
+@app.get("/v1/internal/paddle/catalog")
+def paddle_catalog(_: None = Depends(require_internal_token)) -> dict[str, object]:
+    try:
+        return catalog_config()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def get_connection():
@@ -236,7 +245,7 @@ def create_paddle_checkout(
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise HTTPException(status_code=400, detail="Invalid tenant")
     try:
-        token, price_id = checkout_config(details.plan_code)
+        token, price_id = checkout_config(details.plan_code, details.interval)
     except ValueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if conn.execute("SELECT 1 FROM billing_account_tenants WHERE tenant_id = %s", (tenant_id,)).fetchone():
@@ -249,7 +258,8 @@ def create_paddle_checkout(
         "INSERT INTO paddle_checkout_intents (intent_id, tenant_id, plan_code, price_id) VALUES (%s, %s, %s, %s)",
         (intent_id, tenant_id, details.plan_code, price_id),
     )
-    return {"intent_id": str(intent_id), "client_token": token, "price_id": price_id}
+    return {"intent_id": str(intent_id), "client_token": token, "price_id": price_id,
+            "environment": "sandbox"}
 
 
 def _event_period(data: dict[str, Any]) -> tuple[Any, Any]:

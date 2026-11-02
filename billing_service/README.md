@@ -2,14 +2,18 @@
 
 ## Paddle sandbox checkout
 
-The portal opens Paddle.js in sandbox mode for Starter or Growth. In a Paddle
-Sandbox account, create a monthly product price for each package, then create a
-client-side token under **My account > Settings > Authentication**. Set
-`PADDLE_SANDBOX_CLIENT_TOKEN`, `PADDLE_SANDBOX_STARTER_PRICE_ID`, and
-`PADDLE_SANDBOX_GROWTH_PRICE_ID` on the billing API. Set a default payment link
-in **Checkout > Checkout configuration**. Sandbox checkout can run on localhost.
-The client token and price IDs are returned to the browser; the webhook secret
-never is.
+The portal uses Paddle.js in sandbox mode for Starter, Pro (internal code
+`growth`), and Advanced (internal code `scale`). In a Paddle Sandbox account,
+create monthly and yearly prices for each package, then create a client-side
+token under **My account > Settings > Authentication**. Set `PADDLE_ENV=sandbox`,
+`PADDLE_SANDBOX_CLIENT_TOKEN`, and all six price IDs listed in `.env.example`
+on the billing API. The environment is required; an unset or non-sandbox value
+blocks checkout. Set a default payment link in **Checkout > Checkout
+configuration** to your HTTPS checkout page. The client token and price IDs
+are returned to the browser; the webhook secret never is. The portal shows
+only Paddle's `PricePreview()` formatted totals and opens the exact selected
+price ID in a one-page overlay. The browser redirects to `/welcome` on checkout
+completion, but only the signed webhook activates access.
 
 Create a URL notification destination for `transaction.completed`,
 `subscription.updated`, and `subscription.canceled`. Route its public HTTPS URL
@@ -24,7 +28,9 @@ data. A checkout completion in the browser never grants access. The billing
 service verifies Paddle's HMAC signature, matches the intent and catalog price,
 and records the event once before activating the entitlement. Subscription
 updates then adjust status and billing period. Use Paddle's sandbox test card
-`4242 4242 4242 4242` with a future expiry and any valid CVC. See the
+`4242 4242 4242 4242` with a future expiry and any valid CVC. If updating an
+existing billing database, apply `billing_service/migrations/001_scale_checkout.sql`
+before offering Advanced. See the
 [Paddle checkout quickstart](https://developer.paddle.com/paddle-js/about/)
 and [webhook signature guide](https://developer.paddle.com/webhooks/about/signature-verification/).
 

@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null };
+  const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null, paddleCatalog: null, paddlePrices: {}, paddleToken: null };
   const activeTenant = () => state.activeBusiness?.tenant_id || state.account?.tenant_id;
   const activePublicKey = () => state.activeBusiness?.public_key || null;
   let toastTimer;
@@ -201,6 +201,9 @@
     state.privateKey = null;
     state.usage = null;
     state.candidateConfig = null;
+    state.paddleCatalog = null;
+    state.paddlePrices = {};
+    sessionStorage.removeItem('aipod-paddle-pending');
     clearTimeout(trainingTimer);
     $('privateKeyInput').value = '';
     $('newPrivateKey').value = '';
@@ -224,7 +227,7 @@
     });
     $('currentViewLabel').textContent = viewLabels[name];
     history.replaceState(null, '', name === 'overview' ? '/portal' : `/portal#${name}`);
-    if (name === 'usage') loadUsage();
+    if (name === 'usage') { loadUsage(); loadPaddleCatalog(); }
     if (name === 'businesses') loadKeys();
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -584,39 +587,116 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     }
   }
 
+  function renderPaddlePricing() {
+    const container = $('paddlePricingCards');
+    container.replaceChildren();
+    if (!state.paddleCatalog) return;
+    const interval = document.querySelector('input[name="billingInterval"]:checked').value;
+    for (const tier of state.paddleCatalog.tiers) {
+      const card = document.createElement('article');
+      card.className = 'plan-card';
+      const name = document.createElement('h3');
+      name.textContent = tier.name;
+      const description = document.createElement('p');
+      description.textContent = tier.description;
+      const price = document.createElement('strong');
+      price.className = 'paddle-price';
+      const priceId = tier.priceId[interval];
+      price.textContent = state.paddlePrices[priceId] || 'Price unavailable';
+      const frequency = document.createElement('span');
+      frequency.className = 'plan-foot';
+      frequency.textContent = interval === 'month' ? 'per month' : 'per year';
+      const features = document.createElement('ul');
+      for (const feature of tier.features) {
+        const item = document.createElement('li');
+        item.textContent = feature;
+        features.append(item);
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button button-primary';
+      button.dataset.checkoutPlan = tier.code;
+      button.textContent = `Subscribe to ${tier.name}`;
+      button.disabled = !state.paddlePrices[priceId];
+      card.append(name, description, price, frequency, features, button);
+      container.append(card);
+    }
+  }
+
+  async function loadPaddleCatalog() {
+    $('checkoutStatus').textContent = 'Loading localized sandbox prices…';
+    try {
+      const catalog = await request('/v1/accounts/paddle/catalog');
+      if (catalog.environment !== 'sandbox' || !catalog.client_token?.startsWith('test_') ||
+          !Array.isArray(catalog.tiers) || catalog.tiers.length !== 3 || !window.Paddle) {
+        throw new Error('Paddle Sandbox catalog is incomplete. Configure the sandbox token and six price IDs.');
+      }
+      const items = catalog.tiers.flatMap((tier) => ['month', 'year'].map((interval) => ({
+        priceId: tier.priceId[interval], quantity: 1
+      })));
+      if (items.some((item) => !/^pri_[a-z0-9]{26}$/.test(item.priceId))) {
+        throw new Error('Paddle Sandbox price IDs are invalid.');
+      }
+      if (state.paddleToken !== catalog.client_token) {
+        Paddle.Environment.set(catalog.environment);
+        Paddle.Initialize({ token: catalog.client_token, eventCallback: (data) => {
+          if (data.name === 'checkout.completed') {
+            $('checkoutStatus').textContent = 'Checkout completed. Waiting for Paddle’s verified webhook…';
+          }
+        }});
+        state.paddleToken = catalog.client_token;
+      }
+      const params = { items };
+      if (catalog.country_code) params.address = { countryCode: catalog.country_code };
+      const preview = await Paddle.PricePreview(params);
+      const prices = {};
+      for (const item of preview.data.details.lineItems) {
+        prices[item.price.id] = item.formattedTotals.total;
+      }
+      if (items.some((item) => !prices[item.priceId])) throw new Error('Paddle did not return every package price.');
+      state.paddleCatalog = catalog;
+      state.paddlePrices = prices;
+      renderPaddlePricing();
+      $('checkoutStatus').textContent = 'Sandbox prices shown for your location. Final tax details appear in checkout.';
+    } catch (error) {
+      state.paddleCatalog = null;
+      state.paddlePrices = {};
+      renderPaddlePricing();
+      $('checkoutStatus').textContent = error.message || 'Could not load Paddle prices.';
+    }
+  }
+
   async function startPaddleCheckout(event) {
-    event.preventDefault();
-    const button = $('checkoutSubmit');
-    setBusy(button, true, 'Open Paddle sandbox checkout');
+    const button = event.target.closest('button[data-checkout-plan]');
+    if (!button || !state.paddleCatalog) return;
+    const interval = document.querySelector('input[name="billingInterval"]:checked').value;
+    const tier = state.paddleCatalog.tiers.find((entry) => entry.code === button.dataset.checkoutPlan);
+    if (!tier) return;
+    const shownPriceId = tier.priceId[interval];
+    if (!state.paddlePrices[shownPriceId]) return;
+    setBusy(button, true, `Subscribe to ${tier.name}`);
     $('checkoutStatus').textContent = 'Preparing secure checkout…';
     try {
       const checkout = await request('/v1/accounts/paddle/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan_code: $('checkoutPlan').value })
+        body: JSON.stringify({ plan_code: tier.code, interval })
       });
-      if (!window.Paddle || !checkout.client_token?.startsWith('test_') || !checkout.price_id?.startsWith('pri_')) {
-        throw new Error('Paddle Sandbox is unavailable. Refresh the page and try again.');
-      }
-      if (state.paddleToken !== checkout.client_token) {
-        Paddle.Environment.set('sandbox');
-        Paddle.Initialize({ token: checkout.client_token, eventCallback: (data) => {
-          if (data.name === 'checkout.completed') {
-            $('checkoutStatus').textContent = 'Checkout completed. Waiting for Paddle’s verified webhook…';
-            setTimeout(checkPayment, 2000);
-          }
-        }});
-        state.paddleToken = checkout.client_token;
+      if (checkout.environment !== state.paddleCatalog.environment ||
+          checkout.client_token !== state.paddleCatalog.client_token || checkout.price_id !== shownPriceId) {
+        throw new Error('The checkout price changed. Refresh pricing and try again.');
       }
       sessionStorage.setItem('aipod-paddle-pending', checkout.intent_id);
       Paddle.Checkout.open({
-        items: [{ priceId: checkout.price_id, quantity: 1 }],
+        items: [{ priceId: shownPriceId, quantity: 1 }],
         customData: { intent_id: checkout.intent_id },
-        customer: { email: state.email }
+        customer: { email: state.email },
+        settings: { displayMode: 'overlay', variant: 'one-page', successUrl: `${window.location.origin}/welcome` }
       });
       $('checkoutStatus').textContent = 'Complete the simulated payment in Paddle’s checkout.';
     } catch (error) {
+      sessionStorage.removeItem('aipod-paddle-pending');
       $('checkoutStatus').textContent = error.message;
-    } finally { setBusy(button, false, 'Open Paddle sandbox checkout'); }
+    } finally { setBusy(button, false, `Subscribe to ${tier.name}`); }
   }
 
   async function checkPayment() {
@@ -682,7 +762,8 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   $('businessForm').addEventListener('submit', createBusiness);
   $('keyForm').addEventListener('submit', createKey);
   $('activateTrial').addEventListener('click', activateTrial);
-  $('checkoutForm').addEventListener('submit', startPaddleCheckout);
+  $('paddlePricingCards').addEventListener('click', startPaddleCheckout);
+  document.querySelectorAll('input[name="billingInterval"]').forEach((input) => input.addEventListener('change', renderPaddlePricing));
   $('checkPayment').addEventListener('click', checkPayment);
   $('keyDialogDone').addEventListener('click', closeKeyDialog);
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());

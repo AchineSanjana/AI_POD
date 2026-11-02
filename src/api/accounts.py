@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.accounts.service import (
@@ -36,7 +37,7 @@ from src.accounts.service import (
 from src.accounts.session import get_current_account
 from src.accounts.storage import get_account_by_id
 from src.monetization.access import personalization_allowed
-from src.monetization.entitlements import get_entitlement, activate_trial_entitlement, create_paddle_checkout
+from src.monetization.entitlements import get_entitlement, activate_trial_entitlement, create_paddle_checkout, get_paddle_catalog
 from src.utils.key_manager import get_tenant_public_key, issue_tenant_keys, issue_business_key, list_business_keys, revoke_business_key
 from src.api.rate_limiter import check_ip_rate_limit
 
@@ -258,6 +259,26 @@ class TrialActivationRequest(BaseModel):
 
 class PaddleCheckoutRequest(BaseModel):
     plan_code: str
+    interval: str = "month"
+
+
+@router.get("/paddle/catalog", summary="Get Paddle sandbox prices for the company portal")
+def paddle_catalog(
+    request: Request,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    del current_account
+    try:
+        catalog = get_paddle_catalog()
+    except Exception as exc:
+        logger.warning("Paddle catalog unavailable: %s", exc)
+        raise HTTPException(status_code=503, detail="Paddle sandbox catalog is unavailable") from exc
+    for header in ("cf-ipcountry", "x-vercel-ip-country", "cloudfront-viewer-country"):
+        country = request.headers.get(header, "").upper()
+        if re.fullmatch(r"[A-Z]{2}", country) and country not in {"XX", "T1"}:
+            catalog["country_code"] = country
+            break
+    return catalog
 
 
 @router.post("/paddle/checkout", summary="Prepare Paddle sandbox checkout",
@@ -268,10 +289,10 @@ def paddle_checkout(
 ) -> dict[str, Any]:
     if not package_key_gating_enabled():
         raise HTTPException(status_code=503, detail="Package access is not configured")
-    if payload.plan_code not in {"starter", "growth"}:
-        raise HTTPException(status_code=400, detail="Choose starter or growth")
+    if payload.plan_code not in {"starter", "growth", "scale"} or payload.interval not in {"month", "year"}:
+        raise HTTPException(status_code=400, detail="Choose a valid package and billing interval")
     try:
-        return create_paddle_checkout(current_account["tenant_id"], payload.plan_code)
+        return create_paddle_checkout(current_account["tenant_id"], payload.plan_code, payload.interval)
     except Exception as exc:
         logger.warning("Paddle checkout unavailable for tenant %s: %s", current_account["tenant_id"], exc)
         raise HTTPException(status_code=503, detail="Paddle sandbox checkout is unavailable") from exc
@@ -284,7 +305,7 @@ def activate_paid_package(
 ) -> dict[str, Any]:
     tenant_id = current_account["tenant_id"]
     snapshot = get_entitlement(tenant_id, refresh=True)
-    if not snapshot or snapshot.get("stale") or snapshot.get("status") != "active" or snapshot.get("plan_code") not in {"starter", "growth"}:
+    if not snapshot or snapshot.get("stale") or snapshot.get("status") != "active" or snapshot.get("plan_code") not in {"starter", "growth", "scale"}:
         raise HTTPException(status_code=409, detail="Verified payment has not arrived yet")
     if get_tenant_public_key(tenant_id):
         return {"status": "active", "plan_code": snapshot["plan_code"], "keys_issued": False}

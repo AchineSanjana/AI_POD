@@ -12,10 +12,11 @@ from fastapi.testclient import TestClient
 
 from billing_service.app import app, create_paddle_checkout, get_connection
 from billing_service.app import SandboxCheckoutRequest
-from billing_service.paddle import verify_signature
+from billing_service.paddle import catalog_config, verify_signature
 
 
 PRICE_ID = "pri_" + "a" * 26
+YEAR_PRICE_ID = "pri_" + "b" * 26
 
 
 class BillingConnection:
@@ -74,13 +75,30 @@ def test_paddle_signature_requires_raw_body_and_recent_timestamp():
 
 
 def test_checkout_uses_server_selected_price(monkeypatch):
+    monkeypatch.setenv("PADDLE_ENV", "sandbox")
     monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
-    monkeypatch.setenv("PADDLE_SANDBOX_STARTER_PRICE_ID", PRICE_ID)
+    for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_MONTH_PRICE_ID", "pri_" + monthly * 26)
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_YEAR_PRICE_ID", "pri_" + yearly * 26)
     db = BillingConnection()
     result = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter"), None, db)
     assert result["price_id"] == PRICE_ID
     assert result["client_token"].startswith("test_")
+    assert result["environment"] == "sandbox"
     assert result["intent_id"]
+    yearly = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter", interval="year"), None, db)
+    assert yearly["price_id"] == YEAR_PRICE_ID
+    assert [tier["name"] for tier in catalog_config()["tiers"]] == ["Starter", "Pro", "Advanced"]
+
+
+def test_catalog_requires_explicit_sandbox_environment(monkeypatch):
+    monkeypatch.delenv("PADDLE_ENV", raising=False)
+    try:
+        catalog_config()
+    except ValueError as exc:
+        assert "PADDLE_ENV=sandbox" in str(exc)
+    else:
+        raise AssertionError("Catalog must reject a missing Paddle environment")
 
 
 def test_verified_completed_transaction_activates_once(monkeypatch):

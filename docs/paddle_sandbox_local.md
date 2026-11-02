@@ -29,9 +29,12 @@ stay running, and restarting the tunnel can change its hostname.
 
 In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signup):
 
-1. Create Starter and Growth monthly products/prices, and a client-side token.
-   Add the `test_...` token and the two `pri_...` price IDs to
-   `.env.paddle-sandbox.local`.
+1. Create Starter, Pro, and Advanced products with monthly and yearly prices,
+   and a client-side token. Add the `test_...` token and six `pri_...` price IDs to
+   `.env.paddle-sandbox.local`. An optional sandbox API key in this file is for
+   catalog management; the Docker services do not receive it, and the browser
+   never receives it. The Codex Paddle MCP needs `PADDLE_SANDBOX_API_KEY` in the
+   environment of the Codex process when it starts.
 2. Under **Checkout > Checkout configuration**, set the sandbox default
    payment link to `https://YOUR-TUNNEL.trycloudflare.com/portal`. Paddle
    requires a default payment link before checkout can open. The sandbox does
@@ -41,7 +44,13 @@ In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signu
    `https://YOUR-TUNNEL.trycloudflare.com/v1/paddle/webhook`. Put that
    destination's signing secret in `PADDLE_SANDBOX_WEBHOOK_SECRET` in the local
    env file.
-4. Apply the new values with:
+4. For an existing local database, apply the Advanced tier migration once:
+
+   ```powershell
+   Get-Content billing_service/migrations/001_scale_checkout.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
+   ```
+
+   Apply the new environment values with:
 
    ```powershell
    docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml up -d --force-recreate billing
@@ -56,5 +65,7 @@ If the tunnel hostname changes, update both Paddle URLs before another test.
 The local PostgreSQL and application volumes persist across normal container
 restarts. Do not use `docker compose down -v` if you want to keep test data.
 
-For a permanent public deployment, use a hosting account and a stable HTTPS
-domain instead of a Quick Tunnel.
+The temporary `trycloudflare.com` hostname is not your own domain. It is useful
+for a sandbox test, but does not fulfill an own-domain checkout-page
+requirement. For that requirement or a permanent public deployment, use a
+hosting account and a stable HTTPS domain instead of a Quick Tunnel.

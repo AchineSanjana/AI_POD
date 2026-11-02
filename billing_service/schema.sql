@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS trial_grants (
 CREATE TABLE IF NOT EXISTS paddle_checkout_intents (
     intent_id UUID PRIMARY KEY,
     tenant_id VARCHAR(64) NOT NULL,
-    plan_code VARCHAR(16) NOT NULL CHECK (plan_code IN ('starter', 'growth')),
+    plan_code VARCHAR(16) NOT NULL CHECK (plan_code IN ('starter', 'growth', 'scale')),
     price_id VARCHAR(40) NOT NULL,
     status VARCHAR(24) NOT NULL DEFAULT 'pending',
     transaction_id VARCHAR(40) UNIQUE,

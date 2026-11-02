@@ -1,0 +1,15 @@
+.billing-toggle { display: flex; align-items: center; gap: 16px; border: 0; padding: 0; margin: 18px 0; }
+.billing-toggle legend { font-size: .8rem; font-weight: 700; margin-bottom: 8px; }
+.billing-toggle label { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+.billing-toggle input { accent-color: #268363; }
+.sandbox-checkout .plan-grid { margin: 18px 0; }
+.sandbox-checkout .plan-card { display: flex; flex-direction: column; gap: 10px; }
+.sandbox-checkout .plan-card p { margin: 0; }
+.sandbox-checkout .plan-card ul { flex: 1; }
+.sandbox-checkout .plan-card .button { align-self: flex-start; }
+.paddle-price { display: block; font-size: 1.7rem; color: #1c302b; }
+.checkout-welcome { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f6f8f5; }
+.checkout-welcome .panel { max-width: 530px; padding: 36px; }
+.checkout-welcome h1 { margin: 12px 0; }
+.checkout-welcome p { line-height: 1.6; margin-bottom: 24px; }
+@media (max-width: 680px) { .sandbox-checkout .plan-grid { grid-template-columns: 1fr; } }

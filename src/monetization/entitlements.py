@@ -55,7 +55,26 @@ def activate_trial_entitlement(tenant_id: str, package_preference: str) -> dict[
     return payload
 
 
-def create_paddle_checkout(tenant_id: str, plan_code: str) -> dict[str, Any]:
+def get_paddle_catalog() -> dict[str, Any]:
+    """Read public checkout metadata from the private billing service."""
+    base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
+    token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
+    if not base_url or len(token) < 32:
+        raise RuntimeError("Billing service is not configured")
+    response = requests.get(
+        f"{base_url}/v1/internal/paddle/catalog",
+        headers={"X-Internal-Token": token}, timeout=5.0,
+    )
+    response.raise_for_status()
+    document = response.json()
+    if (document.get("environment") != "sandbox"
+            or not str(document.get("client_token", "")).startswith("test_")
+            or not isinstance(document.get("tiers"), list)):
+        raise ValueError("Invalid Paddle catalog response")
+    return document
+
+
+def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "month") -> dict[str, Any]:
     """Ask the private billing service for an owner-bound sandbox checkout intent."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise ValueError("Invalid tenant ID")
@@ -65,11 +84,13 @@ def create_paddle_checkout(tenant_id: str, plan_code: str) -> dict[str, Any]:
         raise RuntimeError("Billing service is not configured")
     response = requests.post(
         f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/checkout",
-        headers={"X-Internal-Token": token}, json={"plan_code": plan_code}, timeout=5.0,
+        headers={"X-Internal-Token": token},
+        json={"plan_code": plan_code, "interval": interval}, timeout=5.0,
     )
     response.raise_for_status()
     document = response.json()
-    if (not isinstance(document.get("intent_id"), str)
+    if (document.get("environment") != "sandbox"
+            or not isinstance(document.get("intent_id"), str)
             or not str(document.get("client_token", "")).startswith("test_")
             or not str(document.get("price_id", "")).startswith("pri_")):
         raise ValueError("Invalid Paddle checkout response")

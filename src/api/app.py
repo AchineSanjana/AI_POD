@@ -249,6 +249,16 @@ def customer_portal():
     )
 
 
+@app.get("/welcome", include_in_schema=False)
+def paddle_welcome():
+    """Show checkout completion without treating a browser redirect as payment proof."""
+    return FileResponse(
+        PROJECT_ROOT / "static" / "portal" / "welcome.html",
+        media_type="text/html",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.get("/onboarding", response_class=HTMLResponse)
 @app.get("/onboarding.html", response_class=HTMLResponse)
 @app.get("/demo/onboarding", response_class=HTMLResponse)
