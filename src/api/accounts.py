@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -27,8 +28,16 @@ from src.accounts.service import (
     login_company_account,
     regenerate_account_keys,
     signup_company_account,
+    package_key_gating_enabled,
+    account_businesses,
+    create_business,
+    require_owned_business,
 )
 from src.accounts.session import get_current_account
+from src.accounts.storage import get_account_by_id
+from src.monetization.access import personalization_allowed
+from src.monetization.entitlements import get_entitlement, activate_trial_entitlement
+from src.utils.key_manager import get_tenant_public_key, issue_tenant_keys, issue_business_key, list_business_keys, revoke_business_key
 from src.api.rate_limiter import check_ip_rate_limit
 
 logger = logging.getLogger(__name__)
@@ -37,6 +46,17 @@ router = APIRouter(
     prefix="/accounts",
     tags=["accounts"],
 )
+
+
+@router.get("/billing/usage", summary="View this company's observed billing usage")
+def get_billing_usage(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    """Return only the authenticated account's tenant snapshot."""
+    snapshot = get_entitlement(current_account["tenant_id"])
+    if snapshot is None:
+        raise HTTPException(status_code=503, detail="Billing usage is unavailable")
+    return snapshot
 
 
 class AccountSignupRequest(BaseModel):
@@ -51,12 +71,12 @@ class AccountSignupResponse(BaseModel):
     """Public representation of a created company account.
 
     Never contains password or password hash.
-    Contains both private (sk-...) and public (pk-...) API keys.
+    In package mode, keys are absent until trial or paid-package activation.
 
     CRITICAL SECURITY NOTICE:
-    The private key is disclosed in plaintext strictly once upon signup.
-    It will never be displayed or retrievable in plaintext again through any
-    endpoint or storage record. The frontend UI (Step 24.4) must present this
+    The private key is disclosed in plaintext once when it is issued.
+    It will never be displayed or retrievable in plaintext again through a
+    customer API endpoint. The frontend UI must present this
     key to the user with a prompt to copy and securely save it immediately.
     """
 
@@ -66,16 +86,16 @@ class AccountSignupResponse(BaseModel):
     email: str = Field(..., description="Contact email")
     created_at: str = Field(..., description="ISO-8601 creation timestamp")
     email_verified: bool = Field(False, description="Verification status of the email")
-    private_key: str = Field(
+    private_key: str | None = Field(
         ...,
         description=(
-            "Private API key (sk-...). Disclosed strictly once upon signup; "
+            "Private API key (sk-...) when issued. Disclosed strictly once; "
             "not retrievable in plaintext again."
         ),
     )
-    public_key: str = Field(
+    public_key: str | None = Field(
         ...,
-        description="Public API key (pk-...). Permitted for client-side SDK tracking.",
+        description="Public API key (pk-...) when issued for an activated package.",
     )
     note: str = Field(
         default=(
@@ -121,10 +141,79 @@ class AccountMeResponse(BaseModel):
 
     company_name: str = Field(..., description="Display or trading name of the company")
     tenant_id: str = Field(..., description="Associated tenant identifier")
-    public_key: str = Field(
+    public_key: str | None = Field(
         ...,
         description="Public API key (pk-...). Permitted for client-side SDK tracking.",
     )
+    businesses: list[dict[str, str]] = Field(default_factory=list)
+
+
+class BusinessCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+
+
+class KeyCreateRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=80)
+    key_type: str = Field(..., pattern="^(public|private)$")
+
+
+@router.get("/businesses", summary="List isolated business workspaces")
+def list_businesses(current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
+    record = get_account_by_id(current_account["account_id"])
+    if not record:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return {"businesses": [{**b, "public_key": get_tenant_public_key(b["tenant_id"])}
+                           for b in account_businesses(record)],
+            "billing_account_id": record["tenant_id"]}
+
+
+@router.post("/businesses", status_code=201, summary="Create an isolated business workspace")
+def add_business(payload: BusinessCreateRequest,
+                 current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, str]:
+    try:
+        return create_business(current_account["account_id"], payload.name)
+    except (AccountError, InvalidCompanyNameError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Could not provision business workspace: %s", exc)
+        raise HTTPException(status_code=503, detail="Business provisioning is unavailable") from exc
+
+
+@router.get("/businesses/{tenant_id}/keys", summary="List key metadata for one business")
+def business_keys(tenant_id: str,
+                  current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
+    try:
+        require_owned_business(current_account["account_id"], tenant_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"tenant_id": tenant_id, "keys": list_business_keys(tenant_id)}
+
+
+@router.post("/businesses/{tenant_id}/keys", status_code=201,
+             summary="Issue one named key for an owned business")
+def add_business_key(tenant_id: str, payload: KeyCreateRequest,
+                     current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
+    try:
+        require_owned_business(current_account["account_id"], tenant_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if package_key_gating_enabled() and not personalization_allowed(tenant_id):
+        raise HTTPException(status_code=403, detail="Activate an account package before creating keys")
+    try:
+        return issue_business_key(tenant_id, payload.key_type, payload.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/businesses/{tenant_id}/keys/{key_id}", status_code=204,
+               summary="Revoke one key without affecting other keys")
+def remove_business_key(tenant_id: str, key_id: str,
+                        current_account: dict[str, Any] = Depends(get_current_account)) -> None:
+    try:
+        require_owned_business(current_account["account_id"], tenant_id)
+        revoke_business_key(tenant_id, key_id)
+    except (AccountError, KeyError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 class AccountKeysRegenerateResponse(BaseModel):
@@ -163,6 +252,53 @@ class AccountKeysRegenerateResponse(BaseModel):
     )
 
 
+class TrialActivationRequest(BaseModel):
+    package_preference: str = Field(..., description="starter or growth evaluation preference")
+
+
+@router.get("/trial/availability", summary="Check whether trial activation is configured")
+def trial_availability(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    configured = (
+        package_key_gating_enabled()
+        and bool(os.environ.get("BILLING_API_URL"))
+        and len(os.environ.get("BILLING_INTERNAL_TOKEN", "")) >= 32
+        and len(os.environ.get("BILLING_SIGNING_SECRET", "")) >= 32
+    )
+    verified = os.environ.get("AI_POD_ENV", "").lower() != "production" or bool(current_account.get("email_verified"))
+    return {"available": configured and verified, "email_verification_required": configured and not verified}
+
+
+@router.post("/trial/activate", summary="Activate one free trial and issue API keys")
+def activate_trial(
+    payload: TrialActivationRequest,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    """Only a verified billing grant can unlock the first key pair."""
+    if not package_key_gating_enabled():
+        raise HTTPException(status_code=404, detail="Package activation is not enabled")
+    if payload.package_preference not in {"starter", "growth"}:
+        raise HTTPException(status_code=400, detail="Choose starter or growth")
+    tenant_id = current_account["tenant_id"]
+    if os.environ.get("AI_POD_ENV", "").lower() == "production" and not current_account.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Verify company email before activating a trial")
+    if get_tenant_public_key(tenant_id):
+        raise HTTPException(status_code=409, detail="API keys were already issued for this company")
+    try:
+        entitlement = activate_trial_entitlement(tenant_id, payload.package_preference)
+    except Exception as exc:
+        logger.warning("Trial activation failed for tenant %s: %s", tenant_id, exc)
+        raise HTTPException(status_code=503, detail="Trial activation is unavailable") from exc
+    keys = issue_tenant_keys(tenant_id)
+    return {
+        "tenant_id": tenant_id,
+        "plan_code": entitlement["plan_code"],
+        "trial_expires_at": entitlement["trial_expires_at"],
+        "private_key": keys["sk"], "public_key": keys["pk"],
+    }
+
+
 @router.post(
     "/signup",
     status_code=status.HTTP_201_CREATED,
@@ -171,15 +307,15 @@ class AccountKeysRegenerateResponse(BaseModel):
     summary="Sign up a new company account",
     description=(
         "Registers a new company account, hashes password using bcrypt, "
-        "assigns a unique slugified tenant_id, and automatically issues "
-        "private and public API keys. The private key is revealed once."
+        "assigns a unique tenant_id, and issues API keys only after package "
+        "activation when package key gating is enabled."
     ),
 )
 def signup(payload: AccountSignupRequest) -> AccountSignupResponse:
-    """Create a new company account, provision tenant_id, and issue API keys.
+    """Create a company account and tenant identity.
 
-    Note: The returned private_key is shown here strictly once and cannot
-    be retrieved in plaintext again.
+    In package mode, keys are shown once when an evaluation or paid package
+    is activated.
     """
     try:
         # Note: Password is never logged or exposed

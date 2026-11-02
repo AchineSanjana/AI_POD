@@ -7,6 +7,9 @@ restricting public keys server-side strictly to POST /v1/track and GET /v1/recom
 
 from __future__ import annotations
 
+import os
+import time
+from threading import Lock
 from typing import Any
 
 from fastapi import Header, HTTPException, Request
@@ -18,6 +21,9 @@ TENANT_AUTH_MAPPING: dict[str, str] = {}
 
 # In-memory mapping of api_key -> key record dict
 TENANT_KEY_RECORDS: dict[str, dict[str, Any]] = {}
+_AUTH_LAST_REFRESH = 0.0
+_AUTH_REFRESH_LOCK = Lock()
+_DEPLOYED_AUTH_REFRESH_SECONDS = 15
 
 # Endpoints and HTTP methods permitted for public API keys (exact match)
 PUBLIC_KEY_ALLOWED_ACTIONS: set[tuple[str, str]] = {
@@ -65,6 +71,7 @@ def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
 
 def load_tenant_auth(config: dict[str, Any] | None = None) -> dict[str, str]:
     """Load tenants_auth records and mapping into in-memory lookup structures."""
+    global _AUTH_LAST_REFRESH
     if config is None:
         try:
             config = load_config()
@@ -78,11 +85,23 @@ def load_tenant_auth(config: dict[str, Any] | None = None) -> dict[str, str]:
     mapping = {k: rec["tenant_id"] for k, rec in records.items()}
     TENANT_AUTH_MAPPING.clear()
     TENANT_AUTH_MAPPING.update(mapping)
+    _AUTH_LAST_REFRESH = time.monotonic()
     return TENANT_AUTH_MAPPING
 
 
 # Auto-load on import
 load_tenant_auth()
+
+
+def _demo_keys_allowed() -> bool:
+    """Never infer predictable demo credentials in production or S3 mode."""
+    if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
+        return False
+    if os.environ.get("AI_POD_ENV", "").lower() == "production":
+        return False
+    if os.environ.get("STORAGE_BACKEND", "").lower() == "s3":
+        return False
+    return os.environ.get("ALLOW_DEMO_KEYS", "true").lower() in {"1", "true", "yes"}
 
 
 def get_key_record(api_key: str | None) -> dict[str, Any] | None:
@@ -92,6 +111,17 @@ def get_key_record(api_key: str | None) -> dict[str, Any] | None:
     """
     if not api_key:
         return None
+
+    if api_key.endswith("-xxxx") and not _demo_keys_allowed():
+        return None
+
+    # A key removed by rotation on another replica must not remain valid for
+    # the lifetime of this process. Refresh the shared AWS registry regularly.
+    if os.environ.get("STORAGE_BACKEND", "").strip().lower() == "s3":
+        if time.monotonic() - _AUTH_LAST_REFRESH >= _DEPLOYED_AUTH_REFRESH_SECONDS:
+            with _AUTH_REFRESH_LOCK:
+                if time.monotonic() - _AUTH_LAST_REFRESH >= _DEPLOYED_AUTH_REFRESH_SECONDS:
+                    load_tenant_auth()
 
     if api_key in TENANT_KEY_RECORDS:
         return TENANT_KEY_RECORDS[api_key]
@@ -115,6 +145,10 @@ def get_key_record(api_key: str | None) -> dict[str, Any] | None:
         rec = {"tenant_id": t, "key_type": key_type, "created_at": None}
         TENANT_KEY_RECORDS[api_key] = rec
         return rec
+
+    # Auto-generation fallback is strictly for local demos and test fixtures.
+    if not _demo_keys_allowed():
+        return None
 
     # Auto-generation fallback for demo/test tenants in config['tenants'] or discoverable tenants
     try:
@@ -186,7 +220,7 @@ def get_current_tenant(
     if not record:
         raise HTTPException(
             status_code=401,
-            detail=f"Invalid API Key: '{x_api_key}'",
+            detail="Invalid API Key",
         )
 
     # Server-side restriction check for public keys
@@ -199,6 +233,14 @@ def get_current_tenant(
                     f"GET /v1/recommendations. Action '{request.method} {request.url.path}' is not allowed."
                 ),
             )
+
+    if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
+        from src.monetization.access import personalization_allowed
+
+        status_paths = {"/v1/onboard/status", "/onboarding/status"}
+        if request is None or request.url.path.rstrip("/") not in status_paths:
+            if not personalization_allowed(record["tenant_id"]):
+                raise HTTPException(status_code=403, detail="Company package is inactive or expired")
 
     return record["tenant_id"]
 
@@ -222,7 +264,7 @@ def get_public_key_tenant(
     if not record:
         raise HTTPException(
             status_code=401,
-            detail=f"Invalid API Key: '{x_api_key}'",
+            detail="Invalid API Key",
         )
 
     if record.get("key_type") != "public":

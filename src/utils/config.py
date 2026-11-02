@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
+from time import monotonic
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -97,7 +99,44 @@ def get_interaction_source_config(config: dict) -> InteractionSourceConfig:
 
 def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict:
     with open(config_path, "r") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f) or {}
+    if os.environ.get("STORAGE_BACKEND", config.get("storage", {}).get("backend", "local")).lower() == "s3" and (
+        os.environ.get("STORAGE_S3_BUCKET") or os.environ.get("S3_BUCKET")
+        or config.get("storage", {}).get("s3_bucket")
+    ):
+        from src.storage import get_storage_backend
+
+        storage = get_storage_backend(config)
+        # Per-tenant objects avoid concurrent companies overwriting one shared YAML file.
+        cloud_tenants = _cloud_tenant_configs(
+            storage.bucket_name, storage.prefix, int(monotonic() // 15)
+        )
+        config["tenants"] = {**config.get("tenants", {}), **cloud_tenants}
+    return config
+
+
+@lru_cache(maxsize=8)
+def _cloud_tenant_configs(bucket: str, prefix: str, refresh_window: int) -> dict:
+    from src.storage.s3_storage import S3Storage
+
+    storage = S3Storage(bucket_name=bucket, prefix=prefix)
+    tenants = {}
+    for path in storage.list_files("config/tenants/"):
+        if not path.startswith("config/tenants/") or not path.endswith(".yaml"):
+            continue
+        tenant_id = path.removeprefix("config/tenants/").removesuffix(".yaml")
+        if not tenant_id or "/" in tenant_id or "\\" in tenant_id:
+            continue
+        block = yaml.safe_load(storage.read_file(path))
+        if not isinstance(block, dict):
+            raise ValueError(f"Invalid tenant configuration at {path}")
+        tenants[tenant_id] = block
+    return tenants
+
+
+def clear_tenant_config_cache() -> None:
+    """Make a newly confirmed tenant visible immediately in this API process."""
+    _cloud_tenant_configs.cache_clear()
 
 
 def resolve_path(relative_path: str | Path) -> Path:
@@ -505,6 +544,8 @@ def _normalize_key_record(key: str, value: Any) -> dict[str, Any]:
             "tenant_id": tenant_id,
             "key_type": key_type,
             "created_at": created_at,
+            "key_id": value.get("key_id"),
+            "label": value.get("label"),
         }
 
     tenant_id = str(value).strip()

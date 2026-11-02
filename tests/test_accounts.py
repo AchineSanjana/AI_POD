@@ -95,6 +95,45 @@ def aws_env(monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-east-1")
 
 
+def test_one_account_owns_isolated_businesses_and_individual_keys(client: TestClient, clean_accounts_file, monkeypatch):
+    monkeypatch.delenv("MONETIZATION_KEY_GATING", raising=False)
+    signup = client.post("/v1/accounts/signup", json={
+        "company_name": "Acme", "email": "owner@acme.com", "password": "StrongSecretPassword123!"
+    })
+    assert signup.status_code == 201
+    login = client.post("/v1/accounts/login", json={
+        "email": "owner@acme.com", "password": "StrongSecretPassword123!"
+    })
+    headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+    new_business = client.post("/v1/accounts/businesses", json={"name": "Acme Fashion"}, headers=headers)
+    assert new_business.status_code == 201
+    tenant = new_business.json()["tenant_id"]
+    assert tenant != signup.json()["tenant_id"]
+    created = client.post(f"/v1/accounts/businesses/{tenant}/keys", json={
+        "label": "Storefront", "key_type": "public"
+    }, headers=headers)
+    assert created.status_code == 201
+    key = created.json()["key"]
+    from src.api.auth import get_key_record
+    assert get_key_record(key)["tenant_id"] == tenant
+    listed = client.get(f"/v1/accounts/businesses/{tenant}/keys", headers=headers).json()
+    assert key not in str(listed)
+    assert len(listed["keys"]) == 1
+    other = client.post("/v1/accounts/signup", json={
+        "company_name": "Other", "email": "other@example.com", "password": "StrongSecretPassword123!"
+    })
+    assert other.status_code == 201
+    other_login = client.post("/v1/accounts/login", json={
+        "email": "other@example.com", "password": "StrongSecretPassword123!"
+    })
+    other_headers = {"Authorization": "Bearer " + other_login.json()["access_token"]}
+    assert client.get(f"/v1/accounts/businesses/{tenant}/keys", headers=other_headers).status_code == 404
+    revoked = client.delete(f"/v1/accounts/businesses/{tenant}/keys/{listed['keys'][0]['key_id']}", headers=headers)
+    assert revoked.status_code == 204
+    assert get_key_record(key) is None
+    assert get_key_record(signup.json()["public_key"])["tenant_id"] == signup.json()["tenant_id"]
+
+
 def test_valid_signup_succeeds(client: TestClient, clean_accounts_file):
     """Confirm valid signup succeeds and returns account_id and tenant_id."""
     payload = {
@@ -612,6 +651,66 @@ def test_keys_regenerate_invalidates_old_pair_and_issues_usable_new_pair(
     assert me_resp.status_code == 200
     assert me_resp.json()["public_key"] == new_pk
     assert "private_key" not in me_resp.json()
+
+
+def test_package_mode_issues_keys_only_after_trial_and_pauses_engine_on_expiry(
+    client: TestClient, clean_accounts_file, monkeypatch,
+):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("MONETIZATION_KEY_GATING", "true")
+    monkeypatch.setenv("AI_POD_ENV", "development")
+    today = datetime.now(timezone.utc)
+    grant = {
+        "plan_code": "trial", "status": "trialing", "trial_grant_id": "grant-1",
+        "trial_expires_at": (today + timedelta(days=14)).isoformat(),
+        "period_start": today.date().isoformat(),
+        "period_end": (today + timedelta(days=15)).date().isoformat(),
+    }
+    monkeypatch.setattr("src.api.accounts.activate_trial_entitlement", lambda tenant, preference: grant)
+    monkeypatch.setattr("src.monetization.access.get_entitlement", lambda tenant: grant)
+
+    created = client.post("/v1/accounts/signup", json={
+        "company_name": "Package Gate Test", "email": "owner@packagegatetest.com",
+        "password": "SafePassword2026!",
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["private_key"] is None
+    assert created.json()["public_key"] is None
+    tenant_id = created.json()["tenant_id"]
+    assert client.post("/v1/onboard/issue-keys", json={"tenant_id": tenant_id}).status_code == 404
+    assert client.get("/v1/recommendations?customer_id=guest", headers={
+        "X-API-Key": f"pk-{tenant_id}-xxxx"
+    }).status_code == 401
+    login = client.post("/v1/accounts/login", json={
+        "email": "owner@packagegatetest.com", "password": "SafePassword2026!",
+    })
+    session = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get("/v1/accounts/me", headers=session).json()["public_key"] is None
+    assert client.get("/v1/accounts/trial/availability", headers=session).json()["available"] is False
+    assert client.post("/v1/accounts/keys/regenerate", headers=session).status_code == 404
+
+    activated = client.post("/v1/accounts/trial/activate", headers=session,
+                            json={"package_preference": "starter"})
+    assert activated.status_code == 200, activated.text
+    first_key = activated.json()["public_key"]
+    assert activated.json()["tenant_id"] == tenant_id
+    assert client.post("/v1/accounts/trial/activate", headers=session,
+                       json={"package_preference": "growth"}).status_code == 409
+    assert client.get("/v1/recommendations?customer_id=guest", headers={"X-API-Key": first_key}).status_code == 200
+
+    grant["trial_expires_at"] = (today - timedelta(seconds=1)).isoformat()
+    assert client.get("/v1/recommendations?customer_id=guest", headers={"X-API-Key": first_key}).status_code == 403
+    assert client.post("/v1/track", headers={"X-API-Key": first_key}, json={
+        "event_type": "view", "session_id": "s1", "product_id": "p1",
+    }).status_code == 403
+    assert client.post("/v1/onboard/train", headers={"X-API-Key": activated.json()["private_key"]}).status_code == 403
+    rotated = client.post("/v1/accounts/keys/regenerate", headers=session)
+    assert rotated.status_code == 200
+    assert rotated.json()["tenant_id"] == tenant_id
+    assert rotated.json()["public_key"] != first_key
+    assert client.get("/v1/recommendations?customer_id=guest", headers={"X-API-Key": first_key}).status_code == 401
+    assert client.get("/v1/recommendations?customer_id=guest", headers={"X-API-Key": rotated.json()["public_key"]}).status_code == 403
 
 
 def test_onboarding_portal_ui_contains_signup_login_and_key_management_elements(

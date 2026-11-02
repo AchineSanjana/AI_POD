@@ -6,17 +6,23 @@ Driven by CustomerSchema, ProductSchema, and tenant configuration.
 from collections import Counter
 import io
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from src.api.auth import get_current_tenant, get_key_record
 from src.api.rate_limiter import check_rate_limit
 from src.api.schemas import RecommendationItem, RecommendationRequest, RecommendationsResponse
+from src.monetization.usage import emit_usage_event, queue_is_configured, recommendation_metric
+from src.monetization.entitlements import log_shadow_decision, shadow_is_configured
+from src.monetization.access import personalization_allowed
+from src.realtime.activity import recent_activity
+from src.realtime.ranking import rerank
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
 from src.utils.config import get_tenant_auth_mapping, get_tenant_config, load_config, resolve_path
@@ -306,6 +312,54 @@ def _recommend_for_customer(
     return recommendations, False
 
 
+def _recommend_with_recent_activity(
+    tenant_id: str, customer_id: str, top_n: int, request: Request,
+    context_product_id: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Apply session and current product-page affinity without retraining."""
+    if not personalization_allowed(tenant_id):
+        if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
+            raise HTTPException(status_code=403, detail="Company package is inactive or expired")
+        return _get_fallback_recommendations(tenant_id, top_n), True
+    session_id = request.headers.get("x-session-id")
+    events = recent_activity(tenant_id, session_id, customer_id if customer_id != "guest" else None)
+    if not events and not context_product_id:
+        return _recommend_for_customer(tenant_id, customer_id, top_n)
+    base, is_fallback = _recommend_for_customer(tenant_id, customer_id, max(top_n * 5, 30))
+    catalog = None
+    try:
+        model = get_model_for_tenant(tenant_id)
+        catalog = getattr(model, "products_", None)
+    except HTTPException:
+        pass
+    if catalog is None:
+        storage = get_storage_backend(load_config())
+        catalog_path = f"data/processed/{tenant_id}/products.csv"
+        if storage.exists(catalog_path):
+            catalog = pd.read_csv(io.BytesIO(storage.read_file(catalog_path)))
+    if catalog is not None and not catalog.empty and "product_id" in catalog.columns:
+        viewed_ids = {str(item.get("product_id", "")) for item in events}
+        if context_product_id:
+            viewed_ids.add(context_product_id)
+        categories = set()
+        brands = set()
+        if "category" in catalog.columns:
+            categories = set(catalog.loc[catalog["product_id"].astype(str).isin(viewed_ids), "category"].dropna().astype(str))
+        if "brand" in catalog.columns and context_product_id:
+            brands = set(catalog.loc[catalog["product_id"].astype(str).eq(context_product_id), "brand"].dropna().astype(str))
+        if categories or brands:
+            related_mask = pd.Series(False, index=catalog.index)
+            if categories:
+                related_mask |= catalog["category"].astype(str).isin(categories)
+            if brands:
+                related_mask |= catalog["brand"].astype(str).isin(brands)
+            related = catalog[related_mask].head(250)
+            catalog = pd.concat((catalog[catalog["product_id"].astype(str).isin(viewed_ids)], related)).drop_duplicates("product_id")
+        else:
+            catalog = catalog[catalog["product_id"].astype(str).isin(viewed_ids)]
+    return rerank(base, catalog, events, top_n, context_product_id), is_fallback
+
+
 def _log_recommendation_request(request: Request, tenant_id: str, is_fallback: bool) -> None:
     api_key = request.headers.get("x-api-key") or request.headers.get("X-API-Key")
     key_rec = get_key_record(api_key) if api_key else None
@@ -333,16 +387,23 @@ def _log_recommendation_request(request: Request, tenant_id: str, is_fallback: b
 )
 def get_recommendations(
     request: Request,
+    background_tasks: BackgroundTasks,
     customer_id: str = Query(..., description="Customer ID to score"),
     top_n: int = Query(5, ge=1, le=50, description="Number of recommendations to return (1-50)"),
+    context_product_id: str | None = Query(None, max_length=256, description="Product currently open on the detail page"),
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve personalized product recommendations for a customer."""
     if not customer_id or not customer_id.strip():
         raise HTTPException(status_code=400, detail="customer_id cannot be blank")
 
-    recs, is_fallback = _recommend_for_customer(tenant_id, customer_id.strip(), top_n)
+    recs, is_fallback = _recommend_with_recent_activity(tenant_id, customer_id.strip(), top_n, request, context_product_id.strip() or None if context_product_id else None)
     _log_recommendation_request(request, tenant_id, is_fallback)
+    metric = recommendation_metric(recs, is_fallback)
+    if queue_is_configured():
+        background_tasks.add_task(emit_usage_event, tenant_id, metric)
+    if shadow_is_configured():
+        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
     return {
         "tenant_id": tenant_id,
         "customer_id": customer_id.strip(),
@@ -360,14 +421,20 @@ def get_recommendations(
 def create_recommendations(
     payload: RecommendationRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve recommendations using a JSON request body."""
     if not payload.customer_id or not payload.customer_id.strip():
         raise HTTPException(status_code=400, detail="customer_id cannot be blank")
 
-    recs, is_fallback = _recommend_for_customer(tenant_id, payload.customer_id.strip(), payload.top_n)
+    recs, is_fallback = _recommend_with_recent_activity(tenant_id, payload.customer_id.strip(), payload.top_n, request, payload.context_product_id.strip() or None if payload.context_product_id else None)
     _log_recommendation_request(request, tenant_id, is_fallback)
+    metric = recommendation_metric(recs, is_fallback)
+    if queue_is_configured():
+        background_tasks.add_task(emit_usage_event, tenant_id, metric)
+    if shadow_is_configured():
+        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
     return {
         "tenant_id": tenant_id,
         "customer_id": payload.customer_id.strip(),
@@ -385,15 +452,22 @@ def create_recommendations(
 def get_recommendations_for_customer(
     customer_id: str,
     request: Request,
+    background_tasks: BackgroundTasks,
     top_n: int = Query(5, ge=1, le=50, description="Number of recommendations to return (1-50)"),
+    context_product_id: str | None = Query(None, max_length=256, description="Product currently open on the detail page"),
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve personalized product recommendations for a customer specified by path."""
     if not customer_id or not customer_id.strip():
         raise HTTPException(status_code=400, detail="customer_id cannot be blank")
 
-    recs, is_fallback = _recommend_for_customer(tenant_id, customer_id.strip(), top_n)
+    recs, is_fallback = _recommend_with_recent_activity(tenant_id, customer_id.strip(), top_n, request, context_product_id.strip() or None if context_product_id else None)
     _log_recommendation_request(request, tenant_id, is_fallback)
+    metric = recommendation_metric(recs, is_fallback)
+    if queue_is_configured():
+        background_tasks.add_task(emit_usage_event, tenant_id, metric)
+    if shadow_is_configured():
+        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
     return {
         "tenant_id": tenant_id,
         "customer_id": customer_id.strip(),

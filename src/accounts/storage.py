@@ -184,7 +184,10 @@ def get_account_by_tenant_id(
     for acc_id, record in accounts.items():
         if not isinstance(record, dict):
             continue
-        if record.get("tenant_id", "").strip() == clean_tenant:
+        if record.get("tenant_id", "").strip() == clean_tenant or any(
+            isinstance(business, dict) and business.get("tenant_id") == clean_tenant
+            for business in record.get("businesses", [])
+        ):
             return acc_id, record
     return None
 

@@ -11,6 +11,7 @@ Handles:
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import string
@@ -33,6 +34,10 @@ from src.utils.key_manager import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def package_key_gating_enabled() -> bool:
+    return os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}
 
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
@@ -140,6 +145,7 @@ def get_all_existing_tenant_ids(config: dict[str, Any] | None = None) -> set[str
         for rec in account_records.values():
             if isinstance(rec, dict) and "tenant_id" in rec:
                 existing.add(rec["tenant_id"])
+                existing.update(b.get("tenant_id", "") for b in rec.get("businesses", []) if isinstance(b, dict))
     except Exception as exc:
         logger.debug("Failed querying existing accounts: %s", exc)
 
@@ -155,7 +161,7 @@ def generate_unique_tenant_id(
     Slugifies the name. If the slug already exists, appends a short random suffix.
     """
     existing_tenants = get_all_existing_tenant_ids(config)
-    base_slug = slugify_company_name(company_name)
+    base_slug = slugify_company_name(company_name)[:48].rstrip("_")
 
     if base_slug not in existing_tenants:
         return base_slug
@@ -220,15 +226,27 @@ def signup_company_account(
         "password_hash": hashed_pwd,
         "created_at": now_iso,
         "email_verified": False,
+        "businesses": [{"tenant_id": tenant_id, "name": clean_company, "created_at": now_iso}],
     }
 
     save_account_record(account_id, record, config=cfg)
 
-    # Automatically issue private (sk-...) and public (pk-...) tenant API keys.
+    # In package mode, account creation alone does not grant engine credentials.
+    if package_key_gating_enabled():
+        logger.info("Created company account '%s' pending package selection", account_id)
+        return {
+            "account_id": account_id, "tenant_id": tenant_id,
+            "company_name": clean_company, "email": clean_email,
+            "created_at": now_iso, "email_verified": False,
+            "private_key": None, "public_key": None,
+            "note": "Choose a free trial or complete checkout before API keys are issued.",
+            "warning": "Choose a free trial or complete checkout before API keys are issued.",
+        }
+
+    # Legacy development mode automatically issues private and public keys.
     # Note: The private key is shown here once upon signup and will not be
-    # retrievable in plaintext again from any API endpoint or storage (consistent
-    # with how modern API platforms handle secret keys). Frontend Step 24.4
-    # must prompt the user to copy and securely save this key immediately.
+    # retrievable from the portal after the response. The current encrypted
+    # registry still stores the value for request authentication.
     key_bundle = issue_tenant_keys(tenant_id=tenant_id, config=cfg)
     sk = key_bundle["sk"]
     pk = key_bundle["pk"]
@@ -318,6 +336,8 @@ def regenerate_account_keys(
         raise AccountError("Account not found")
 
     tenant_id = record["tenant_id"]
+    if package_key_gating_enabled() and not get_tenant_public_key(tenant_id, config=cfg):
+        raise AccountError("Activate a trial or paid package before requesting API keys")
     new_bundle = regenerate_tenant_keys(tenant_id, config=cfg)
     sk = new_bundle["sk"]
     pk = new_bundle["pk"]
@@ -355,12 +375,58 @@ def get_account_me_profile(
         raise AccountError("Account not found")
 
     tenant_id = record["tenant_id"]
-    public_key = get_tenant_public_key(tenant_id, config=cfg) or f"pk-{tenant_id}-xxxx"
+    public_key = get_tenant_public_key(tenant_id, config=cfg)
+    if not package_key_gating_enabled():
+        public_key = public_key or f"pk-{tenant_id}-xxxx"
 
     return {
         "company_name": record.get("company_name", ""),
         "tenant_id": tenant_id,
         "public_key": public_key,
+        "businesses": account_businesses(record),
     }
+
+
+def account_businesses(record: dict[str, Any]) -> list[dict[str, str]]:
+    """Include the original tenant for accounts created before business workspaces."""
+    primary = {"tenant_id": record["tenant_id"], "name": record.get("company_name", "Business"),
+               "created_at": record.get("created_at", "")}
+    businesses = record.get("businesses") or []
+    return [primary, *[b for b in businesses if b.get("tenant_id") != primary["tenant_id"]]]
+
+
+def require_owned_business(account_id: str, tenant_id: str, config: dict[str, Any] | None = None) -> dict[str, str]:
+    record = get_account_by_id(account_id, config=config)
+    if not record:
+        raise AccountError("Account not found")
+    for business in account_businesses(record):
+        if business["tenant_id"] == tenant_id:
+            return business
+    raise AccountError("Business workspace not found")
+
+
+def create_business(account_id: str, name: str, config: dict[str, Any] | None = None) -> dict[str, str]:
+    """Create an isolated tenant beneath an existing company account."""
+    cfg = config or load_config()
+    record = get_account_by_id(account_id, config=cfg)
+    if not record:
+        raise AccountError("Account not found")
+    clean_name = validate_company_name(name)
+    if len(clean_name) > 100:
+        raise AccountError("Business name is too long")
+    businesses = account_businesses(record)
+    if len(businesses) >= 10:
+        raise AccountError("Contact support to add more than 10 businesses")
+    tenant_id = generate_unique_tenant_id(clean_name, config=cfg)
+    business = {"tenant_id": tenant_id, "name": clean_name,
+                "created_at": datetime.now(timezone.utc).isoformat()}
+    # In package mode, the billing service must accept the linkage first.
+    # No key can be issued for an unlinked tenant.
+    if package_key_gating_enabled():
+        from src.monetization.entitlements import link_business_entitlement
+        link_business_entitlement(record["tenant_id"], tenant_id)
+    record["businesses"] = [*businesses, business]
+    save_account_record(account_id, record, config=cfg)
+    return business
 
 

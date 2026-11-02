@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -40,8 +41,9 @@ from src.onboarding.config_generator import (
 from src.onboarding.profiler import profile_dataframe
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
+from src.storage.s3_storage import S3Storage
 from src.utils.config import (
-    PROJECT_ROOT,
+    clear_tenant_config_cache,
     get_tenant_auth_mapping,
     get_tenant_config,
     load_config,
@@ -50,6 +52,7 @@ from src.utils.config import (
 from src.utils.persistence import save_model
 
 logger = logging.getLogger(__name__)
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # Active background training threads tracked by tenant_id
 _ACTIVE_TRAINING_THREADS: dict[str, threading.Thread] = {}
@@ -214,6 +217,19 @@ def _start_background_training(tenant_id: str, config: dict) -> threading.Thread
     return thread
 
 
+def recover_interrupted_training() -> None:
+    """Resume S3-backed jobs left queued/running by a previous API process."""
+    config = load_config()
+    storage = get_storage_backend(config)
+    if not isinstance(storage, S3Storage):
+        return
+    for tenant_id in config.get("tenants", {}):
+        job = _load_training_status(tenant_id, storage)
+        if job and job.get("status") in {"queued", "running"}:
+            logger.warning("Resuming interrupted onboarding training for %s", tenant_id)
+            _start_background_training(tenant_id, config)
+
+
 router = APIRouter(
     prefix="/onboard",
     tags=["onboard"],
@@ -262,6 +278,9 @@ async def upload_dataset(
                 )
             raw_bytes = content.encode("utf-8")
         elif "source_path" in body_json and body_json["source_path"]:
+            if (os.environ.get("AI_POD_ENV", "").lower() == "production"
+                    or os.environ.get("STORAGE_BACKEND", "").lower() == "s3"):
+                raise HTTPException(status_code=400, detail="source_path upload is disabled in deployed mode")
             src_p = resolve_path(body_json["source_path"])
             if not src_p.exists():
                 src_p = Path(body_json["source_path"])
@@ -280,6 +299,8 @@ async def upload_dataset(
 
     if not raw_bytes or not raw_bytes.strip():
         raise HTTPException(status_code=400, detail="Uploaded dataset content cannot be empty")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Dataset exceeds the 10 MB upload limit")
 
     try:
         df = pd.read_csv(io.BytesIO(raw_bytes))
@@ -289,11 +310,8 @@ async def upload_dataset(
     if df.empty:
         raise HTTPException(status_code=400, detail="Dataset must contain at least one row of data")
 
-    dest_path = resolve_path(f"data/raw/{target_filename}")
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.write_bytes(raw_bytes)
-
     rel_path = f"data/raw/{target_filename}"
+    get_storage_backend(load_config()).write_file(rel_path, raw_bytes)
     return OnboardUploadResponse(
         tenant_id=tenant_id,
         file_path=rel_path,
@@ -303,32 +321,24 @@ async def upload_dataset(
     )
 
 
-def _resolve_tenant_data_file(tenant_id: str, custom_file: str | None = None) -> Path:
-    """Find the raw dataset path for a tenant."""
+def _load_tenant_data(tenant_id: str, custom_file: str | None = None) -> tuple[str, bytes]:
+    """Read only this tenant's dataset through the configured storage backend."""
+    config = load_config()
+    storage = get_storage_backend(config)
+    uploaded = f"data/raw/{tenant_id}_raw.csv"
+    allowed = {uploaded}
+    if tenant_id in config.get("tenants", {}):
+        allowed.add(get_tenant_config(config, tenant_id).data_source.path)
     if custom_file:
-        p = resolve_path(custom_file)
-        if not p.exists():
-            p = Path(custom_file)
-        if p.exists():
-            return p
-        raise HTTPException(status_code=404, detail=f"Specified data file not found: {custom_file}")
-
-    # Check uploaded raw dataset
-    uploaded = resolve_path(f"data/raw/{tenant_id}_raw.csv")
-    if uploaded.exists():
-        return uploaded
-
-    # Check config.yaml data_source.path if tenant is already declared
-    try:
-        cfg = load_config()
-        if tenant_id in cfg.get("tenants", {}):
-            t_cfg = get_tenant_config(cfg, tenant_id)
-            ds_path = resolve_path(t_cfg.data_source.path)
-            if ds_path.exists():
-                return ds_path
-    except Exception:
-        pass
-
+        requested = custom_file.replace("\\", "/")
+        if requested not in allowed:
+            raise HTTPException(status_code=403, detail="Dataset does not belong to this tenant")
+        paths = [requested]
+    else:
+        paths = [uploaded, *sorted(allowed - {uploaded})]
+    for path in paths:
+        if storage.exists(path):
+            return path, storage.read_file(path)
     raise HTTPException(
         status_code=404,
         detail=f"No raw dataset found for tenant '{tenant_id}'. Upload one first via /v1/onboard/upload.",
@@ -346,12 +356,12 @@ def validate_dataset(
     tenant_id: str = Depends(get_current_tenant),
 ) -> OnboardValidateResponse:
     """Validate and profile the tenant's raw dataset."""
-    data_file_path = _resolve_tenant_data_file(
+    data_file_path, data_file_bytes = _load_tenant_data(
         tenant_id, custom_file=payload.data_file if payload else None
     )
 
     try:
-        df = pd.read_csv(data_file_path)
+        df = pd.read_csv(io.BytesIO(data_file_bytes))
     except Exception as exc:
         raise HTTPException(
             status_code=400, detail=f"Unable to read dataset at {data_file_path}: {exc}"
@@ -362,12 +372,7 @@ def validate_dataset(
 
     try:
         report = profile_dataframe(df)
-        try:
-            rel_path = str(data_file_path.relative_to(PROJECT_ROOT)).replace("\\", "/")
-        except ValueError:
-            rel_path = str(data_file_path).replace("\\", "/")
-
-        candidate_config = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=rel_path)
+        candidate_config = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=data_file_path)
         summary = generate_review_summary(report)
     except Exception as exc:
         raise HTTPException(
@@ -400,25 +405,28 @@ def validate_dataset(
     "/confirm",
     response_model=OnboardConfirmResponse,
     summary="Confirm and save tenant configuration",
-    description="Applies column decisions/overrides, validates configuration schema, and saves the block into config.yaml.",
+    description="Applies column decisions/overrides and saves tenant configuration to the configured storage backend.",
 )
 def confirm_onboarding(
     payload: OnboardConfirmRequest,
     tenant_id: str = Depends(get_current_tenant),
 ) -> OnboardConfirmResponse:
-    """Validate and persist the tenant's configuration in config.yaml."""
-    data_file_path = _resolve_tenant_data_file(tenant_id)
-    df = pd.read_csv(data_file_path)
+    """Validate and persist this tenant's configuration."""
+    data_file_path, data_file_bytes = _load_tenant_data(tenant_id)
+    df = pd.read_csv(io.BytesIO(data_file_bytes))
     report = profile_dataframe(df)
 
     if payload.candidate_config:
         config_block = dict(payload.candidate_config)
     else:
-        try:
-            rel_path = str(data_file_path.relative_to(PROJECT_ROOT)).replace("\\", "/")
-        except ValueError:
-            rel_path = str(data_file_path).replace("\\", "/")
-        config_block = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=rel_path)
+        config_block = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=data_file_path)
+
+    # A caller may edit feature mappings, but cannot point training at another
+    # company's object or a container-local path.
+    source_block = config_block.setdefault("data_source", {})
+    if not isinstance(source_block, dict):
+        raise HTTPException(status_code=400, detail="data_source must be an object")
+    source_block["path"] = data_file_path
 
     if payload.overrides:
         _apply_overrides(config_block, report, payload.overrides)
@@ -431,17 +439,23 @@ def confirm_onboarding(
         )
 
     try:
-        save_tenant_to_config(tenant_id, config_block)
+        config = load_config()
+        storage = get_storage_backend(config)
+        if isinstance(storage, S3Storage):
+            storage.write_file(f"config/tenants/{tenant_id}.yaml", yaml.safe_dump(config_block, sort_keys=False).encode("utf-8"))
+            clear_tenant_config_cache()
+        else:
+            save_tenant_to_config(tenant_id, config_block)
     except Exception as exc:
         raise HTTPException(
-            status_code=500, detail=f"Failed to persist configuration to config.yaml: {exc}"
+            status_code=500, detail=f"Failed to persist tenant configuration: {exc}"
         )
 
     return OnboardConfirmResponse(
         tenant_id=tenant_id,
         status="confirmed",
         config_saved=True,
-        message=f"Configuration for tenant '{tenant_id}' successfully saved to config.yaml.",
+        message=f"Configuration for tenant '{tenant_id}' successfully saved.",
     )
 
 
@@ -463,7 +477,7 @@ def train_tenant(
     if tenant_id not in tenants:
         raise HTTPException(
             status_code=404,
-            detail=f"Tenant '{tenant_id}' configuration not found in config.yaml. Run /v1/onboard/confirm first.",
+            detail=f"Tenant '{tenant_id}' configuration not found in config.yaml or tenant storage. Run /v1/onboard/confirm first.",
         )
 
     try:
@@ -473,14 +487,12 @@ def train_tenant(
             status_code=400, detail=f"Invalid tenant configuration for '{tenant_id}': {exc}"
         )
 
-    data_file = resolve_path(tenant_cfg.data_source.path)
-    if not data_file.exists():
+    storage = get_storage_backend(config)
+    if not storage.exists(tenant_cfg.data_source.path):
         raise HTTPException(
             status_code=404,
-            detail=f"Raw dataset file '{tenant_cfg.data_source.path}' not found on disk.",
+            detail=f"Raw dataset file '{tenant_cfg.data_source.path}' not found in storage.",
         )
-
-    storage = get_storage_backend(config)
 
     # Check if a training job is already active for this tenant
     current_status = _load_training_status(tenant_id, storage=storage)
@@ -533,19 +545,19 @@ def get_onboarding_status(
     tenants = config.get("tenants", {})
     has_config = tenant_id in tenants
 
+    storage = get_storage_backend(config)
     has_data = False
-    raw_candidate = resolve_path(f"data/raw/{tenant_id}_raw.csv")
-    if raw_candidate.exists():
+    raw_candidate = f"data/raw/{tenant_id}_raw.csv"
+    if storage.exists(raw_candidate):
         has_data = True
     elif has_config:
         try:
             t_cfg = get_tenant_config(config, tenant_id)
-            if resolve_path(t_cfg.data_source.path).exists():
+            if storage.exists(t_cfg.data_source.path):
                 has_data = True
         except Exception:
             pass
 
-    storage = get_storage_backend(config)
     model_path = f"models/{tenant_id}/final_model.joblib"
     has_model = storage.exists(model_path)
     if not has_model and tenant_id == "telco_default":
@@ -663,12 +675,21 @@ open_router = APIRouter(
 )
 
 
+def _require_local_legacy_key_tools() -> None:
+    """Legacy key discovery/issuance is only for local demos and tests."""
+    if (os.environ.get("AI_POD_ENV", "").strip().lower() == "production"
+            or os.environ.get("MONETIZATION_KEY_GATING", "").strip().lower() in {"1", "true", "yes"}
+            or os.environ.get("STORAGE_BACKEND", "").strip().lower() == "s3"):
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 @open_router.get(
     "/keys",
     summary="List configured tenant authentication keys",
     description="Returns list of configured tenant IDs, their API keys, and key types.",
 )
 def list_tenant_keys() -> list[dict[str, Any]]:
+    _require_local_legacy_key_tools()
     config = load_config()
     records = get_tenant_auth_records(config)
     load_tenant_auth(config)
@@ -708,6 +729,7 @@ def list_tenant_keys() -> list[dict[str, Any]]:
     description="Registers a new tenant_id and API key for onboarding.",
 )
 def register_tenant_key(payload: RegisterKeyRequest) -> dict[str, Any]:
+    _require_local_legacy_key_tools()
     tenant_id = payload.tenant_id.strip()
     if not tenant_id:
         raise HTTPException(status_code=400, detail="tenant_id cannot be blank")
@@ -752,6 +774,7 @@ def register_tenant_key(payload: RegisterKeyRequest) -> dict[str, Any]:
     description="Generates and returns both a private organization key and a public client key for the tenant.",
 )
 def issue_keys_endpoint(payload: IssueKeysPayload) -> dict[str, Any]:
+    _require_local_legacy_key_tools()
     tenant_id = payload.tenant_id.strip()
     if not tenant_id:
         raise HTTPException(status_code=400, detail="tenant_id cannot be blank")

@@ -987,6 +987,25 @@
             </div>
           </div>
 
+          <div style="margin-top: 20px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-card);">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+              <div>
+                <strong>Usage and plan</strong>
+                <div class="form-hint">Observed usage can be delayed while events are processed. No charges are shown here.</div>
+              </div>
+              <button type="button" class="btn btn-secondary" onclick="loadBillingUsage()">Refresh usage</button>
+            </div>
+            <div id="billingUsageStatus" role="status" style="margin-top: 12px; color: var(--text-muted);">Loading usage...</div>
+            <div id="billingUsageDetails" style="display: none; margin-top: 12px; line-height: 1.8;">
+              <div>Plan: <strong id="billingPlan"></strong> &bull; Status: <strong id="billingStatus"></strong></div>
+              <div>Period: <span id="billingPeriod"></span></div>
+              <div>Personalized recommendations: <strong id="billingPersonalized"></strong></div>
+              <div>Accepted events: <strong id="billingEvents"></strong></div>
+              <div>Fallback responses: <span id="billingFallback"></span> &bull; Empty responses: <span id="billingEmpty"></span></div>
+              <div class="form-hint">Fallback and empty responses are operational counts, not billable personalized recommendations.</div>
+            </div>
+          </div>
+
           <!-- Key Regeneration & Upload Actions -->
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 24px; padding-top: 18px; border-top: 1px solid rgba(255, 255, 255, 0.06); flex-wrap: wrap;">
             <div>
@@ -1651,9 +1670,37 @@
         updateActiveCredsIndicator(meData.tenant_id, STATE.apiKey);
 
         setAuthView('dashboard');
+        loadBillingUsage();
         showToast(`Logged in as ${meData.company_name}!`, '👋');
       } catch (err) {
         showToast(err.message, '❌');
+      }
+    }
+
+    async function loadBillingUsage() {
+      const status = document.getElementById('billingUsageStatus');
+      const details = document.getElementById('billingUsageDetails');
+      if (!STATE.sessionToken) return;
+      status.textContent = 'Loading usage...';
+      details.style.display = 'none';
+      try {
+        const resp = await fetch(`${STATE.apiBaseUrl}/v1/accounts/billing/usage`, {
+          headers: { 'Authorization': `Bearer ${STATE.sessionToken}` }
+        });
+        if (!resp.ok) throw new Error(resp.status === 503 ? 'Usage is temporarily unavailable.' : 'Could not load usage.');
+        const data = await resp.json();
+        const usage = data.usage || {};
+        document.getElementById('billingPlan').textContent = data.plan_code || 'Unassigned';
+        document.getElementById('billingStatus').textContent = data.status || 'Unknown';
+        document.getElementById('billingPeriod').textContent = `${data.period_start || '?'} to ${data.period_end || '?'}`;
+        document.getElementById('billingPersonalized').textContent = `${Number(usage.recommendation_personalized || 0).toLocaleString()} / ${Number(data.included_personalized || 0).toLocaleString()}`;
+        document.getElementById('billingEvents').textContent = `${Number(usage.tracked_event || 0).toLocaleString()} / ${Number(data.included_events || 0).toLocaleString()}`;
+        document.getElementById('billingFallback').textContent = Number(usage.recommendation_fallback || 0).toLocaleString();
+        document.getElementById('billingEmpty').textContent = Number(usage.recommendation_empty || 0).toLocaleString();
+        status.textContent = data.stale ? 'Showing last verified usage; refresh pending.' : 'Latest observed usage';
+        details.style.display = 'block';
+      } catch (err) {
+        status.textContent = err.message;
       }
     }
 

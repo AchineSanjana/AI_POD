@@ -33,6 +33,10 @@ async def lifespan(app: FastAPI):
     logger.info("AI_POD Recommendations API starting up (binding=0.0.0.0:8000)")
     logger.info("Serving /v1/recommendations, /v1/track, and demo portals")
     load_tenant_auth()
+    if os.environ.get("STORAGE_BACKEND", "").strip().lower() == "s3":
+        from src.api.onboarding import recover_interrupted_training
+
+        recover_interrupted_training()
     worker = None
     if os.environ.get("ENABLE_TRACKING_WORKER", "").strip().lower() in ("true", "1", "yes"):
         from src.queue.tracking_worker import start_background_tracking_worker
@@ -75,7 +79,15 @@ async def enforce_public_key_restrictions(request: Request, call_next):
                         )
                     },
                 )
-    return await call_next(request)
+    response = await call_next(request)
+    path = request.url.path
+    if any(path == root or path.startswith(root + "/") for root in ("/v1/recommendations", "/recommendations")):
+        response.headers["Cache-Control"] = "private, no-store"
+        existing_vary = response.headers.get("Vary", "")
+        vary = {part.strip() for part in existing_vary.split(",") if part.strip()}
+        vary.update({"X-API-Key", "X-Session-ID"})
+        response.headers["Vary"] = ", ".join(sorted(vary))
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +224,27 @@ def legacy_onboarding_status(tenant_id: str = Depends(get_current_tenant)):
 def read_root():
     return HTMLResponse(
         "<h1>Recommendations API</h1><p>Open <a href='/'>the demo UI</a> or <a href='/docs'>/docs</a>.</p>"
+    )
+
+
+@app.get("/portal", include_in_schema=False)
+@app.get("/portal/", include_in_schema=False)
+def customer_portal():
+    """Serve the first-party customer workspace from this API origin."""
+    page = PROJECT_ROOT / "static" / "portal" / "index.html"
+    return FileResponse(
+        page,
+        media_type="text/html",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+            ),
+            "Referrer-Policy": "same-origin",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

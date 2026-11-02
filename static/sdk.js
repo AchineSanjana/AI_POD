@@ -259,7 +259,7 @@
       /**
        * Ingest an interaction event into POST /v1/track.
        *
-       * @param {string} eventType - Event action ('view', 'add_to_cart', 'purchase').
+       * @param {string} eventType - Event action ('view', 'click', 'add_to_cart', 'purchase').
        * @param {string|number} productId - Unique product or service identifier.
        * @param {object} [options] - Optional metadata (quantity, customerId override, sessionId override).
        * @returns {Promise<object>} Resolves with response status or safe fallback object.
@@ -333,7 +333,8 @@
        * Retrieve personalized recommendations for a customer via GET /v1/recommendations.
        *
        * @param {string|number} [customerId] - Customer to score (defaults to identified customer or 'guest').
-       * @param {object} [options] - Options dictionary ({ topN: 5 }).
+       * @param {object} [options] - Options dictionary ({ topN: 5, contextProductId: 'shirt-blue' }).
+       *   The SDK sends its session ID so recent views can adjust the next response.
        * @returns {Promise<Array>} Promise resolving to list of recommended products.
        */
       getRecommendations: function (customerId, options) {
@@ -346,6 +347,7 @@
 
             options = options || {};
             var topN = options.topN || options.top_n || 5;
+            var contextProductId = options.contextProductId || options.context_product_id;
 
             var targetCustomer = customerId ? String(customerId).trim() : (AIPod.getCustomerId() || 'guest');
             if (!targetCustomer) targetCustomer = 'guest';
@@ -357,11 +359,15 @@
               encodeURIComponent(targetCustomer) +
               '&top_n=' +
               encodeURIComponent(topN);
+            if (contextProductId) {
+              url += '&context_product_id=' + encodeURIComponent(String(contextProductId));
+            }
 
             fetch(url, {
               method: 'GET',
               headers: {
                 'X-API-Key': tenantKey,
+                'X-Session-ID': AIPod.getSessionId(),
               },
             })
               .then(function (res) {
@@ -509,9 +515,9 @@
                   // Interactive click / touch behavior
                   card.addEventListener('click', function (evt) {
                     try {
-                      // Auto-track view if enabled (default true)
+                      // Auto-track recommendation-card click if enabled (default true)
                       if (options.trackClicks !== false) {
-                        AIPod.track('view', pid);
+                        AIPod.track('click', pid);
                       }
                       if (typeof options.onProductClick === 'function') {
                         options.onProductClick(prod, evt);

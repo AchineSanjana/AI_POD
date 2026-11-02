@@ -1,5 +1,10 @@
 # AI_POD: Multi-Tenant Recommendation Engine
 
+For the reviewed monetization strategy and current implementation status, see
+[docs/monetization_plan.md](docs/monetization_plan.md). Shadow usage telemetry is
+opt-in through `BILLING_USAGE_QUEUE_URL`; the separate worker is documented in
+[billing_service/README.md](billing_service/README.md).
+
 A generalized, domain-agnostic, multi-tenant recommendation platform that ingests customer activity across disparate industry domains (e.g. Telecommunications, Entertainment, E-Commerce), normalizes them into domain-neutral schema contracts, trains multiple candidate algorithms, autonomously selects the top-performing model, and serves personalized recommendations via a multi-tenant API.
 
 ---
@@ -133,6 +138,10 @@ Start the FastAPI serving service:
 ```bash
 uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
 ```
+
+Open the first-party [customer portal](http://localhost:8000/portal) at `/portal`. It supports company signup and login, isolated business workspaces, named API keys per business, CSV upload and model training, integration examples, and pooled account usage. Optional package mode (`MONETIZATION_KEY_GATING=true`) withholds keys at signup and issues them after a signed free-trial grant from the billing service; expired packages block engine calls without deleting the company account or keys. This mode is off by default until billing deployment, verification, and shared quota checks are complete. Paid checkout remains unavailable. See `docs/customer_portal_build_prompt.md` for the design brief, `docs/monetization_plan.md` for launch gates, and `docs/multi_business_monetization.md` for workspace and key behavior.
+
+Recent views, clicks, cart actions, and purchases can adjust the **next** recommendation response for the same browser session without retraining the model. The browser SDK sends its session ID automatically. Local mode keeps recent activity in process memory; production requires a shared DynamoDB table and an explicit enable flag. See `docs/realtime_personalization.md` for the request flow and deployment settings.
 
 ### Recommendation Request (X-API-Key Authentication)
 API keys in `config/config.yaml` route requests automatically to their tenant's trained model with complete catalog isolation:

@@ -34,6 +34,10 @@ class RecommendationsResponse(BaseModel):
 class RecommendationRequest(BaseModel):
     customer_id: str = Field(..., description="Customer ID to score")
     top_n: int = Field(5, ge=1, le=50, description="Number of recommendations to return")
+    context_product_id: str | None = Field(
+        None, max_length=256,
+        description="Product open on a detail page; returns related items without repeating it",
+    )
     tenant_id: str | None = Field(
         None,
         description="Ignored. The tenant identity is always derived from the X-API-Key header.",
@@ -96,7 +100,7 @@ class OnboardConfirmRequest(BaseModel):
 class OnboardConfirmResponse(BaseModel):
     tenant_id: str = Field(..., description="Authenticated tenant identifier")
     status: str = Field(..., description="Onboarding confirmation status ('confirmed', 'error')")
-    config_saved: bool = Field(..., description="True if saved into config.yaml")
+    config_saved: bool = Field(..., description="True if saved to the configured tenant storage")
     message: str = Field(..., description="Human-readable confirmation message")
 
 
@@ -135,7 +139,7 @@ class OnboardStatusResponse(BaseModel):
 
 
 class TrackEventPayload(BaseModel):
-    event_type: str = Field(..., description="'view' | 'add_to_cart' | 'purchase'")
+    event_type: str = Field(..., description="'view' | 'click' | 'add_to_cart' | 'purchase'")
     customer_id: str | None = Field(None, description="string or null if anonymous")
     session_id: str = Field(..., description="Browser session identifier")
     product_id: str = Field(..., description="Product identifier")
