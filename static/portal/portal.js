@@ -91,9 +91,9 @@
     showView('overview');
     loadUsage();
     loadTrialAvailability();
-    if (sessionStorage.getItem('aipod-payhere-pending')) {
+    if (sessionStorage.getItem('aipod-paddle-pending')) {
       showView('usage');
-      $('checkoutStatus').textContent = 'Returned from PayHere. Checking the server payment notification…';
+      $('checkoutStatus').textContent = 'Checking Paddle’s server payment notification…';
       checkPayment();
     }
   }
@@ -584,50 +584,47 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     }
   }
 
-  async function startPayHereCheckout(event) {
+  async function startPaddleCheckout(event) {
     event.preventDefault();
-    if (!event.currentTarget.reportValidity()) return;
     const button = $('checkoutSubmit');
-    setBusy(button, true, 'Continue to PayHere sandbox');
+    setBusy(button, true, 'Open Paddle sandbox checkout');
     $('checkoutStatus').textContent = 'Preparing secure checkout…';
     try {
-      const checkout = await request('/v1/accounts/payhere/checkout', {
+      const checkout = await request('/v1/accounts/paddle/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          plan_code: $('checkoutPlan').value,
-          first_name: $('checkoutFirstName').value.trim(),
-          last_name: $('checkoutLastName').value.trim(),
-          phone: $('checkoutPhone').value.trim(),
-          address: $('checkoutAddress').value.trim(),
-          city: $('checkoutCity').value.trim()
-        })
+        body: JSON.stringify({ plan_code: $('checkoutPlan').value })
       });
-      if (checkout.checkout_url !== 'https://sandbox.payhere.lk/pay/checkout') throw new Error('Invalid checkout destination.');
-      sessionStorage.setItem('aipod-payhere-pending', checkout.order_id);
-      const form = document.createElement('form');
-      form.method = 'POST';
-      form.action = checkout.checkout_url;
-      for (const [name, value] of Object.entries(checkout.fields)) {
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = name;
-        input.value = value;
-        form.append(input);
+      if (!window.Paddle || !checkout.client_token?.startsWith('test_') || !checkout.price_id?.startsWith('pri_')) {
+        throw new Error('Paddle Sandbox is unavailable. Refresh the page and try again.');
       }
-      document.body.append(form);
-      form.submit();
+      if (state.paddleToken !== checkout.client_token) {
+        Paddle.Environment.set('sandbox');
+        Paddle.Initialize({ token: checkout.client_token, eventCallback: (data) => {
+          if (data.name === 'checkout.completed') {
+            $('checkoutStatus').textContent = 'Checkout completed. Waiting for Paddle’s verified webhook…';
+            setTimeout(checkPayment, 2000);
+          }
+        }});
+        state.paddleToken = checkout.client_token;
+      }
+      sessionStorage.setItem('aipod-paddle-pending', checkout.intent_id);
+      Paddle.Checkout.open({
+        items: [{ priceId: checkout.price_id, quantity: 1 }],
+        customData: { intent_id: checkout.intent_id },
+        customer: { email: state.email }
+      });
+      $('checkoutStatus').textContent = 'Complete the simulated payment in Paddle’s checkout.';
     } catch (error) {
       $('checkoutStatus').textContent = error.message;
-      setBusy(button, false, 'Continue to PayHere sandbox');
-    }
+    } finally { setBusy(button, false, 'Open Paddle sandbox checkout'); }
   }
 
   async function checkPayment() {
     const button = $('checkPayment');
     setBusy(button, true, 'Check payment status');
     try {
-      const result = await request('/v1/accounts/payhere/activate', { method: 'POST' });
-      sessionStorage.removeItem('aipod-payhere-pending');
+      const result = await request('/v1/accounts/paddle/activate', { method: 'POST' });
+      sessionStorage.removeItem('aipod-paddle-pending');
       $('checkoutStatus').textContent = `${result.plan_code} package active. ${result.keys_issued ? 'Save your new keys now.' : 'Your existing keys remain valid.'}`;
       if (result.keys_issued) {
         state.privateKey = result.private_key;
@@ -638,7 +635,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
       loadUsage();
     } catch (error) {
       $('checkoutStatus').textContent = error.status === 409
-        ? 'Payment is not confirmed yet. Wait for PayHere’s server notification, then check again.'
+        ? 'Payment is not confirmed yet. Wait for Paddle’s verified webhook, then check again.'
         : error.message;
     } finally { setBusy(button, false, 'Check payment status'); }
   }
@@ -685,7 +682,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   $('businessForm').addEventListener('submit', createBusiness);
   $('keyForm').addEventListener('submit', createKey);
   $('activateTrial').addEventListener('click', activateTrial);
-  $('checkoutForm').addEventListener('submit', startPayHereCheckout);
+  $('checkoutForm').addEventListener('submit', startPaddleCheckout);
   $('checkPayment').addEventListener('click', checkPayment);
   $('keyDialogDone').addEventListener('click', closeKeyDialog);
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());

@@ -55,8 +55,8 @@ def activate_trial_entitlement(tenant_id: str, package_preference: str) -> dict[
     return payload
 
 
-def create_payhere_checkout(tenant_id: str, details: dict[str, str]) -> dict[str, Any]:
-    """Ask the private billing service for a server-priced sandbox checkout."""
+def create_paddle_checkout(tenant_id: str, plan_code: str) -> dict[str, Any]:
+    """Ask the private billing service for an owner-bound sandbox checkout intent."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise ValueError("Invalid tenant ID")
     base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
@@ -64,15 +64,15 @@ def create_payhere_checkout(tenant_id: str, details: dict[str, str]) -> dict[str
     if not base_url or len(token) < 32:
         raise RuntimeError("Billing service is not configured")
     response = requests.post(
-        f"{base_url}/v1/internal/tenants/{tenant_id}/payhere/checkout",
-        headers={"X-Internal-Token": token}, json=details, timeout=5.0,
+        f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/checkout",
+        headers={"X-Internal-Token": token}, json={"plan_code": plan_code}, timeout=5.0,
     )
     response.raise_for_status()
     document = response.json()
-    if (document.get("checkout_url") != "https://sandbox.payhere.lk/pay/checkout"
-            or not isinstance(document.get("fields"), dict)
-            or document["fields"].get("order_id") != document.get("order_id")):
-        raise ValueError("Invalid PayHere checkout response")
+    if (not isinstance(document.get("intent_id"), str)
+            or not str(document.get("client_token", "")).startswith("test_")
+            or not str(document.get("price_id", "")).startswith("pri_")):
+        raise ValueError("Invalid Paddle checkout response")
     return document
 
 

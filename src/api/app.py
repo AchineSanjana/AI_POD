@@ -238,8 +238,9 @@ def customer_portal():
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
-                "default-src 'self'; script-src 'self'; style-src 'self'; "
-                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "default-src 'self'; script-src 'self' https://*.paddle.com; "
+                "style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.paddle.com; "
+                "frame-src https://*.paddle.com; img-src 'self' data: https://*.paddle.com; object-src 'none'; "
                 "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
             ),
             "Referrer-Policy": "same-origin",

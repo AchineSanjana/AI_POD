@@ -25,7 +25,7 @@ def test_portal_and_assets_are_served_from_same_origin():
 def test_portal_does_not_present_unavailable_checkout_as_active():
     with TestClient(app) as client:
         page = client.get("/portal").text
-    assert "Checkout is not available yet" in page
+    assert "Live checkout is not available yet" in page
     assert "No payment is collected in this portal yet" in page
     assert 'id="keyDialog"' in page
 

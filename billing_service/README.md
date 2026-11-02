@@ -1,46 +1,44 @@
 # AI-POD billing worker: shadow metering
 
-## PayHere sandbox checkout
+## Paddle sandbox checkout
 
-The customer portal can prepare a **sandbox-only** hosted recurring checkout for
-Starter or Growth. Apply the updated `schema.sql`, then set
-`PAYHERE_SANDBOX_MERCHANT_ID`, `PAYHERE_SANDBOX_MERCHANT_SECRET`,
-`PAYHERE_NOTIFY_URL`, `PAYHERE_RETURN_URL`, and `PAYHERE_CANCEL_URL` on the
-billing API. The callback URL must be public HTTPS and routed to this billing
-API at `/v1/payhere/notify`; PayHere does not call localhost. Register the
-checkout domain in PayHere Sandbox and use the Merchant Secret for that domain.
-Keep the billing API's internal routes private while allowing only the notify
-path publicly. The engine still reaches the billing API privately through
-`BILLING_API_URL`.
+The portal opens Paddle.js in sandbox mode for Starter or Growth. In a Paddle
+Sandbox account, create a monthly product price for each package, then create a
+client-side token under **My account > Settings > Authentication**. Set
+`PADDLE_SANDBOX_CLIENT_TOKEN`, `PADDLE_SANDBOX_STARTER_PRICE_ID`, and
+`PADDLE_SANDBOX_GROWTH_PRICE_ID` on the billing API. Set a default payment link
+in **Checkout > Checkout configuration**. Sandbox checkout can run on localhost.
+The client token and price IDs are returned to the browser; the webhook secret
+never is.
 
-The customer enters contact details in the portal. The billing API sets the
-test amount and signs the hosted checkout fields; the browser never receives
-the Merchant Secret. The return page does not activate a subscription. Only a
-matching, signature-verified `AUTHORIZATION_SUCCESS` notification updates the
-entitlement and allows API keys to be issued. Duplicate notifications do not
-double-activate. Sandbox recurring installments arrive about one minute later;
-they are recorded but do not advance the 30-day entitlement. This checkout is
-for integration testing only. Its default LKR 100/200 amounts are test values,
-not published prices or a production billing schedule.
+Create a URL notification destination for `transaction.completed`,
+`subscription.updated`, and `subscription.canceled`. Route its public HTTPS URL
+to this billing API at `/v1/paddle/webhook`, and store its secret as
+`PADDLE_SANDBOX_WEBHOOK_SECRET`. Keep the internal billing routes private. The
+engine still reaches them through `BILLING_API_URL`. Apply the updated
+`schema.sql` before testing.
 
-Use PayHere's documented success cards: Visa `4916217501611292`, MasterCard
-`5307732125531191`, or AMEX `346781005510225`; use any valid name, expiry,
-and CVV. PayHere also publishes decline cards. See its
-[sandbox guide](https://support.payhere.lk/sandbox-and-testing) and
-[Recurring API](https://support.payhere.lk/api-%26-mobile-sdk/recurring-api).
+The engine requests a random checkout intent tied to the logged-in company and
+selected price. The portal opens Paddle Checkout with that intent in custom
+data. A checkout completion in the browser never grants access. The billing
+service verifies Paddle's HMAC signature, matches the intent and catalog price,
+and records the event once before activating the entitlement. Subscription
+updates then adjust status and billing period. Use Paddle's sandbox test card
+`4242 4242 4242 4242` with a future expiry and any valid CVC. See the
+[Paddle checkout quickstart](https://developer.paddle.com/paddle-js/about/)
+and [webhook signature guide](https://developer.paddle.com/webhooks/about/signature-verification/).
 
-**Live release still requires** verified merchant approval, approved prices,
-company verification, shared atomic quotas, invoice/tax decisions, reconciliation,
-and a renewal/dunning policy. Never switch the sandbox URL to live without
-those gates.
+This is a sandbox integration. Live release still requires approved prices,
+company verification, shared atomic quotas, invoice and tax decisions,
+reconciliation, and live Paddle approval.
 
 ## Package-first API keys (staged)
 
 Apply the updated `schema.sql` to create `trial_grants` and `billing_account_tenants`. The private billing API accepts `POST /v1/internal/tenants/{tenant_id}/trial` with the internal token and `{"package_preference":"starter"}` or `growth`. A unique owner trial grant makes retries idempotent: the first 14-day UTC clock and package preference are retained. The signed entitlement response includes the grant ID and exact `trial_expires_at` timestamp. Business tenants are linked through `POST /v1/internal/tenants/{tenant_id}/billing-account` and share the owner's package and pooled usage; they cannot start a separate trial.
 
-The engine's `MONETIZATION_KEY_GATING=true` mode creates company accounts without keys. A logged-in owner can activate one free trial in the portal; the engine verifies the billing service's signed response before issuing keys. Recommendation, tracking, and protected training requests are rejected after the entitlement expires. Key rotation leaves the same tenant and trial grant in place. Keep this mode **off** until the billing API/database are deployed, company verification and atomic usage caps are ready, and the signup/trial/expiry flow is tested on the live API. The current paid checkout path remains unavailable; do not issue keys merely because a plan was selected in the portal.
+The engine's `MONETIZATION_KEY_GATING=true` mode creates company accounts without keys. A logged-in owner can activate one free trial in the portal; the engine verifies the billing service's signed response before issuing keys. Recommendation, tracking, and protected training requests are rejected after the entitlement expires. Key rotation leaves the same tenant and trial grant in place. Keep this mode **off** until the billing API/database are deployed, company verification and atomic usage caps are ready, and the signup/trial/expiry flow is tested on the live API. Sandbox checkout requires this mode and only a verified webhook can activate paid access.
 
-This package has no imports from the recommendation engine and can be built and deployed independently. It records usage and exposes a **private read-only** entitlement API. It does not charge customers or enforce quotas.
+This package has no imports from the recommendation engine and can be built and deployed independently. It records usage, exposes a private entitlement API, and receives public signed Paddle webhooks. It does not process live charges or enforce quotas.
 
 The ledger distinguishes `recommendation_personalized`, `recommendation_fallback`, `recommendation_empty`, and `tracked_event`. The proposed commercial meter is successful, nonempty personalized responses. Fallbacks, empty responses, and accepted events remain visible for capacity planning and reliability checks; whether any event overage is charged is a later commercial decision.
 
