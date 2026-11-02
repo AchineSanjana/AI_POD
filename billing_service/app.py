@@ -18,10 +18,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from billing_service.fulfillment import dispatch_verified_event, parse_verified_event
-from billing_service.paddle import catalog_config, checkout_config, create_portal_session_url, verify_signature
+from billing_service.paddle import (
+    apply_enterprise_price, catalog_config, checkout_config, create_enterprise_price, create_portal_session_url,
+    verify_signature,
+)
 
 app = FastAPI(title="AI-POD Billing Read API", docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger(__name__)
@@ -47,12 +50,42 @@ class SandboxCheckoutRequest(BaseModel):
     interval: str = "month"
 
 
+class EnterpriseRequest(BaseModel):
+    company_name: str = Field(min_length=1, max_length=200)
+    contact_email: str = Field(min_length=3, max_length=254)
+    requirements: str = Field(min_length=10, max_length=3000)
+
+
+class EnterpriseOffer(BaseModel):
+    amount_minor: int = Field(ge=100, le=100_000_000)
+    interval: str
+    included_personalized: int = Field(gt=0, le=10_000_000_000)
+    included_events: int = Field(gt=0, le=100_000_000_000)
+    rate_limit_rpm: int = Field(gt=0, le=100_000)
+
+
+class EnterpriseCheckoutRequest(BaseModel):
+    request_id: uuid.UUID
+
+
+class EnterpriseUpgradeRequest(BaseModel):
+    proration_billing_mode: str
+
+
 def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
     expected = os.environ.get("BILLING_INTERNAL_TOKEN", "")
     if len(expected) < 32:
         raise HTTPException(status_code=503, detail="Billing service is not configured")
     if not x_internal_token or not hmac.compare_digest(x_internal_token, expected):
         raise HTTPException(status_code=401, detail="Invalid internal token")
+
+
+def require_operator_token(x_operator_token: str | None = Header(None)) -> None:
+    expected = os.environ.get("BILLING_OPERATOR_TOKEN", "")
+    if len(expected) < 32:
+        raise HTTPException(status_code=503, detail="Enterprise operator access is not configured")
+    if not x_operator_token or not hmac.compare_digest(x_operator_token, expected):
+        raise HTTPException(status_code=401, detail="Invalid operator token")
 
 
 @app.get("/v1/internal/paddle/catalog")
@@ -311,6 +344,173 @@ def create_paddle_checkout(
     )
     return {"intent_id": str(intent_id), "client_token": token, "price_id": price_id,
             "environment": "sandbox"}
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/enterprise/requests")
+def request_enterprise(
+    tenant_id: str,
+    details: EnterpriseRequest,
+    _: None = Depends(require_internal_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    if conn.execute("SELECT 1 FROM billing_account_tenants WHERE tenant_id = %s", (tenant_id,)).fetchone():
+        raise HTTPException(status_code=409, detail="Enterprise requests belong to the company account")
+    existing = conn.execute(
+        "SELECT request_id, status FROM enterprise_requests WHERE tenant_id = %s "
+        "AND status IN ('requested', 'offered') ORDER BY created_at DESC LIMIT 1",
+        (tenant_id,),
+    ).fetchone()
+    if existing:
+        return {"request_id": str(existing["request_id"]), "status": existing["status"]}
+    request_id = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO enterprise_requests "
+        "(request_id, tenant_id, company_name, contact_email, requirements, status) "
+        "VALUES (%s, %s, %s, %s, %s, 'requested')",
+        (request_id, tenant_id, details.company_name.strip(),
+         details.contact_email.strip().lower(), details.requirements.strip()),
+    )
+    return {"request_id": str(request_id), "status": "requested"}
+
+
+@app.get("/v1/internal/tenants/{tenant_id}/enterprise/requests/latest")
+def latest_enterprise_request(
+    tenant_id: str,
+    _: None = Depends(require_internal_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    row = conn.execute(
+        "SELECT request_id, status, price_id, billing_interval, "
+        "included_personalized, included_events, rate_limit_rpm, expires_at "
+        "FROM enterprise_requests WHERE tenant_id = %s ORDER BY created_at DESC LIMIT 1",
+        (tenant_id,),
+    ).fetchone()
+    if not row:
+        return {"status": "none"}
+    if row["status"] == "offered" and row["expires_at"] <= datetime.now(timezone.utc):
+        return {"status": "expired", "request_id": str(row["request_id"])}
+    active_subscription = conn.execute(
+        "SELECT 1 FROM paddle_subscriptions WHERE tenant_id = %s "
+        "AND status IN ('active', 'trialing') LIMIT 1", (tenant_id,),
+    ).fetchone()
+    return {
+        "request_id": str(row["request_id"]), "status": row["status"],
+        "price_id": row["price_id"], "interval": row["billing_interval"],
+        "included_personalized": row["included_personalized"],
+        "included_events": row["included_events"],
+        "rate_limit_rpm": row["rate_limit_rpm"],
+        "expires_at": row["expires_at"].isoformat() if row["expires_at"] else None,
+        "requires_operator_upgrade": bool(active_subscription),
+    }
+
+
+@app.post("/v1/internal/enterprise/requests/{request_id}/offer")
+def offer_enterprise(
+    request_id: uuid.UUID,
+    offer: EnterpriseOffer,
+    _: None = Depends(require_operator_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, str]:
+    if offer.interval not in {"month", "year"}:
+        raise HTTPException(status_code=400, detail="Choose month or year")
+    row = conn.execute(
+        "SELECT tenant_id, status, price_id FROM enterprise_requests WHERE request_id = %s FOR UPDATE",
+        (request_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Enterprise request not found")
+    if row["status"] == "offered":
+        return {"request_id": str(request_id), "status": "offered", "price_id": row["price_id"]}
+    if row["status"] != "requested":
+        raise HTTPException(status_code=409, detail="This request cannot receive a new quote")
+    try:
+        price_id, product_id = create_enterprise_price(request_id, offer.amount_minor, offer.interval)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Enterprise quote price creation failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle Enterprise price creation failed; inspect Paddle before retrying") from exc
+    conn.execute(
+        "UPDATE enterprise_requests SET status = 'offered', price_id = %s, product_id = %s, "
+        "amount_minor = %s, currency_code = 'USD', billing_interval = %s, "
+        "included_personalized = %s, included_events = %s, rate_limit_rpm = %s, "
+        "expires_at = NOW() + INTERVAL '30 days', updated_at = NOW() "
+        "WHERE request_id = %s",
+        (price_id, product_id, str(offer.amount_minor), offer.interval,
+         offer.included_personalized, offer.included_events, offer.rate_limit_rpm, request_id),
+    )
+    return {"request_id": str(request_id), "status": "offered", "price_id": price_id}
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/enterprise/checkout")
+def enterprise_checkout(
+    tenant_id: str,
+    details: EnterpriseCheckoutRequest,
+    _: None = Depends(require_internal_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    row = conn.execute(
+        "SELECT price_id FROM enterprise_requests WHERE request_id = %s AND tenant_id = %s "
+        "AND status = 'offered' AND expires_at > NOW()",
+        (details.request_id, tenant_id),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=409, detail="No current Enterprise quote belongs to this company")
+    active = conn.execute(
+        "SELECT 1 FROM paddle_subscriptions WHERE tenant_id = %s AND status IN ('active', 'trialing') LIMIT 1",
+        (tenant_id,),
+    ).fetchone()
+    if active:
+        raise HTTPException(status_code=409, detail="An active subscription needs a managed plan change")
+    token = catalog_config()["client_token"]
+    intent_id = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO paddle_checkout_intents (intent_id, tenant_id, plan_code, price_id) "
+        "VALUES (%s, %s, 'enterprise', %s)",
+        (intent_id, tenant_id, row["price_id"]),
+    )
+    return {"intent_id": str(intent_id), "client_token": token,
+            "price_id": row["price_id"], "environment": "sandbox"}
+
+
+@app.post("/v1/internal/enterprise/requests/{request_id}/apply-upgrade")
+def apply_enterprise_upgrade(
+    request_id: uuid.UUID,
+    details: EnterpriseUpgradeRequest,
+    _: None = Depends(require_operator_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, str]:
+    quote = conn.execute(
+        "SELECT tenant_id, price_id FROM enterprise_requests "
+        "WHERE request_id = %s AND status IN ('offered', 'accepted') AND expires_at > NOW()",
+        (request_id,),
+    ).fetchone()
+    if not quote:
+        raise HTTPException(status_code=409, detail="Current Enterprise quote not found")
+    subscriptions = conn.execute(
+        "SELECT subscription_id FROM paddle_subscriptions WHERE tenant_id = %s "
+        "AND status IN ('active', 'trialing') ORDER BY updated_at DESC LIMIT 2",
+        (quote["tenant_id"],),
+    ).fetchall()
+    if len(subscriptions) != 1:
+        raise HTTPException(status_code=409, detail="Exactly one active subscription is required")
+    subscription_id = subscriptions[0]["subscription_id"]
+    try:
+        result = apply_enterprise_price(
+            subscription_id, quote["price_id"], details.proration_billing_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Enterprise subscription update failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle Enterprise update failed; inspect Paddle before retrying") from exc
+    return {"request_id": str(request_id), "subscription_id": subscription_id, "status": result}
 
 
 @app.post("/v1/paddle/webhook", include_in_schema=False)

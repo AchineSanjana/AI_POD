@@ -10,7 +10,7 @@ This work has been tested in **Paddle sandbox**. Sandbox uses test cards and doe
 
 ## What each package means
 
-Starter, Pro, and Advanced are the **three priced Paddle sandbox products**. Enterprise is a **proposed custom sales route**, not a fourth checkout product. The USD amounts below are test prices awaiting cost and business approval. Country totals shown at checkout come from Paddle.
+Starter, Pro, and Advanced are the **three publicly priced Paddle sandbox products**. Enterprise has a separate sandbox product and a custom quote route, with no public fixed price. The USD amounts below are test prices awaiting cost and business approval. Country totals shown at checkout come from Paddle.
 
 | Package | Sandbox USD price | Personalized responses | Accepted tracking events |
 | --- | --- | ---: | ---: |
@@ -35,7 +35,7 @@ Advanced raises both allowances to five times Pro. Its configured rate policy is
 
 ### Enterprise: custom proposal
 
-Enterprise is for a company whose volume, integration, data mapping, support, or contractual needs require a scoped pilot and a negotiated quote. No Enterprise product, price, fixed allowance, automatic checkout, or service-level agreement exists in the Paddle sandbox catalog. Its benefits would be agreed in a proposal and contract, then implemented and tested before sale.
+Enterprise is for a company whose volume, integration, data mapping, support, or contractual needs require a scoped pilot and a negotiated quote. The company requests a quote in Usage & plan. An operator sets its price, billing cycle, and allowance, then the company can complete a private sandbox checkout. An existing subscriber is moved to the quote by an operator on its current Paddle subscription. No service-level agreement or support scope is automatic; these need a separate agreement. This new route still needs a complete sandbox purchase test.
 
 All priced tiers use the same core product path: a company account, dataset onboarding, hosted recommendations, two AI-POD API keys, usage visibility, and Paddle billing management. A model still needs company data and setup before it can produce useful personalized results.
 
@@ -67,7 +67,7 @@ We moved the test plan from PayHere to Paddle sandbox. This let us test checkout
 
 ### 2. Created the sandbox catalog
 
-We created one Paddle product for each priced tier and attached monthly and annual prices. Each Paddle price has a **7-day trial that asks for a payment method**. Enterprise remains a custom proposal, outside this catalog.
+We created one Paddle product for each publicly priced tier and attached monthly and annual prices. Each public Paddle price has a **7-day trial that asks for a payment method**. We also created a permanent Enterprise product. Its recurring price is created only after a company quote is approved; it has no automatic trial.
 
 Paddle also has UK, Ireland, and Australia price overrides. The full country values and Paddle IDs are in `docs/paddle_sandbox_catalog.md`. The pricing page uses Paddle's returned localized totals.
 

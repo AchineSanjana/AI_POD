@@ -118,6 +118,41 @@ def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "mont
     return document
 
 
+def _enterprise_call(tenant_id: str, method: str, path: str, payload: dict | None = None) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise ValueError("Invalid tenant ID")
+    base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
+    token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
+    if not base_url or len(token) < 32:
+        raise RuntimeError("Billing service is not configured")
+    response = requests.request(
+        method, f"{base_url}/v1/internal/tenants/{tenant_id}/enterprise/{path}",
+        headers={"X-Internal-Token": token}, json=payload, timeout=8.0,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def submit_enterprise_request(tenant_id: str, company_name: str, email: str, requirements: str) -> dict[str, Any]:
+    return _enterprise_call(
+        tenant_id, "POST", "requests",
+        {"company_name": company_name, "contact_email": email, "requirements": requirements},
+    )
+
+
+def get_enterprise_request(tenant_id: str) -> dict[str, Any]:
+    return _enterprise_call(tenant_id, "GET", "requests/latest")
+
+
+def create_enterprise_checkout(tenant_id: str, request_id: str) -> dict[str, Any]:
+    result = _enterprise_call(tenant_id, "POST", "checkout", {"request_id": request_id})
+    if (result.get("environment") != "sandbox"
+            or not str(result.get("client_token", "")).startswith("test_")
+            or not re.fullmatch(r"pri_[a-z0-9]{26}", str(result.get("price_id", "")))):
+        raise ValueError("Invalid Enterprise checkout response")
+    return result
+
+
 def link_business_entitlement(owner_id: str, tenant_id: str) -> None:
     """Require a registered owner package before adding a business tenant."""
     for value in (owner_id, tenant_id):

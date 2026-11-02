@@ -158,8 +158,27 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
     start, end = row["period_start"], row["period_end"]
     if not start or not end or end <= start:
         return False
-    plan_code = _plan_for_price(row["current_price_id"], row["checkout_price_id"], row["plan_code"])
-    personalized, events, rpm = PLAN_LIMITS[plan_code]
+    enterprise_price = conn.execute(
+        "SELECT 1 FROM enterprise_requests WHERE tenant_id = %s AND price_id = %s "
+        "AND status IN ('offered', 'accepted')",
+        (row["tenant_id"], row["current_price_id"]),
+    ).fetchone()
+    plan_code = ("enterprise" if enterprise_price else
+                 _plan_for_price(row["current_price_id"], row["checkout_price_id"], row["plan_code"]))
+    if plan_code == "enterprise":
+        quote = conn.execute(
+            "SELECT request_id, included_personalized, included_events, rate_limit_rpm "
+            "FROM enterprise_requests WHERE tenant_id = %s AND price_id = %s "
+            "AND status IN ('offered', 'accepted') FOR UPDATE",
+            (row["tenant_id"], row["current_price_id"]),
+        ).fetchone()
+        if not quote:
+            raise HTTPException(status_code=409, detail="Enterprise quote does not match subscription")
+        personalized, events, rpm = (
+            quote["included_personalized"], quote["included_events"], quote["rate_limit_rpm"]
+        )
+    else:
+        personalized, events, rpm = PLAN_LIMITS[plan_code]
     conn.execute(
         "INSERT INTO tenant_entitlements (tenant_id, plan_code, status, period_start, period_end, "
         "included_personalized, included_events, rate_limit_rpm, allow_overage) "
@@ -171,6 +190,12 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
         (row["tenant_id"], plan_code, _entitlement_status(row["status"]),
          start.date(), end.date(), personalized, events, rpm),
     )
+    if plan_code == "enterprise" and row["status"] in {"active", "trialing"}:
+        conn.execute(
+            "UPDATE enterprise_requests SET status = 'accepted', subscription_id = %s, "
+            "updated_at = NOW() WHERE request_id = %s",
+            (subscription_id, quote["request_id"]),
+        )
     return True
 
 

@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS trial_grants (
 CREATE TABLE IF NOT EXISTS paddle_checkout_intents (
     intent_id UUID PRIMARY KEY,
     tenant_id VARCHAR(64) NOT NULL,
-    plan_code VARCHAR(16) NOT NULL CHECK (plan_code IN ('starter', 'growth', 'scale')),
+    plan_code VARCHAR(16) NOT NULL CHECK (plan_code IN ('starter', 'growth', 'scale', 'enterprise')),
     price_id VARCHAR(40) NOT NULL,
     status VARCHAR(24) NOT NULL DEFAULT 'pending',
     transaction_id VARCHAR(40) UNIQUE,
@@ -113,3 +113,27 @@ CREATE TABLE IF NOT EXISTS paddle_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS idx_paddle_subscriptions_customer ON paddle_subscriptions (customer_id);
 CREATE INDEX IF NOT EXISTS idx_paddle_subscriptions_tenant ON paddle_subscriptions (tenant_id);
+
+-- Enterprise requests and negotiated, customer-specific Paddle prices are
+-- permanent audit records. A quote is never created by the buyer.
+CREATE TABLE IF NOT EXISTS enterprise_requests (
+    request_id UUID PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    company_name TEXT NOT NULL,
+    contact_email TEXT NOT NULL,
+    requirements TEXT NOT NULL,
+    status VARCHAR(16) NOT NULL CHECK (status IN ('requested', 'offered', 'accepted')),
+    price_id TEXT UNIQUE,
+    product_id TEXT,
+    amount_minor TEXT,
+    currency_code VARCHAR(3),
+    billing_interval VARCHAR(5) CHECK (billing_interval IN ('month', 'year')),
+    included_personalized BIGINT CHECK (included_personalized > 0),
+    included_events BIGINT CHECK (included_events > 0),
+    rate_limit_rpm INT CHECK (rate_limit_rpm > 0),
+    expires_at TIMESTAMPTZ,
+    subscription_id TEXT UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_requests_tenant ON enterprise_requests (tenant_id, created_at DESC);

@@ -6,6 +6,9 @@ import os
 import re
 from types import SimpleNamespace
 from urllib.parse import urlparse
+from uuid import UUID
+
+import requests
 
 from paddle_billing import Client, Environment, Options
 from paddle_billing.Notifications import Secret, Verifier
@@ -85,3 +88,73 @@ def create_portal_session_url(customer_id: str, subscription_ids: list[str]) -> 
     if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".paddle.com"):
         raise ValueError("Paddle returned an invalid customer portal URL")
     return url
+
+
+def create_enterprise_price(
+    request_id: UUID, amount_minor: int, interval: str,
+) -> tuple[str, str]:
+    """Create one customer-specific recurring sandbox price for an approved quote."""
+    if os.environ.get("PADDLE_ENV") != "sandbox":
+        raise ValueError("Enterprise quotes require Paddle sandbox")
+    key = os.environ.get("PADDLE_SANDBOX_API_KEY", "").strip()
+    product_id = os.environ.get("PADDLE_SANDBOX_ENTERPRISE_PRODUCT_ID", "").strip()
+    if not key.startswith("pdl_sdbx_apikey_") or not re.fullmatch(r"pro_[a-z0-9]{26}", product_id):
+        raise ValueError("Enterprise Paddle product and sandbox API key must be configured")
+    if interval not in {"month", "year"} or not 100 <= amount_minor <= 100_000_000:
+        raise ValueError("Invalid Enterprise amount or billing interval")
+    payload = {
+        "description": f"AI-POD Enterprise quote {request_id}",
+        "name": f"Enterprise {'monthly' if interval == 'month' else 'yearly'} agreement",
+        "type": "custom",
+        "product_id": product_id,
+        "billing_cycle": {"interval": interval, "frequency": 1},
+        "unit_price": {"amount": str(amount_minor), "currency_code": "USD"},
+        "quantity": {"minimum": 1, "maximum": 1},
+        "custom_data": {"enterprise_request_id": str(request_id)},
+    }
+    response = requests.post(
+        "https://sandbox-api.paddle.com/prices",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=payload, timeout=15,
+    )
+    if response.status_code != 201:
+        code = response.json().get("error", {}).get("code", "unknown")
+        raise ValueError(f"Paddle could not create the Enterprise quote price ({code})")
+    data = response.json().get("data", {})
+    price_id = data.get("id", "")
+    if not re.fullmatch(r"pri_[a-z0-9]{26}", price_id) or data.get("product_id") != product_id:
+        raise ValueError("Paddle returned an invalid Enterprise price")
+    return price_id, product_id
+
+
+def apply_enterprise_price(subscription_id: str, price_id: str, billing_mode: str) -> str:
+    """Replace one sandbox subscription item after an operator agrees billing terms."""
+    if os.environ.get("PADDLE_ENV") != "sandbox":
+        raise ValueError("Enterprise upgrades require Paddle sandbox")
+    key = os.environ.get("PADDLE_SANDBOX_API_KEY", "").strip()
+    if not key.startswith("pdl_sdbx_apikey_"):
+        raise ValueError("Paddle sandbox API key is not configured")
+    if billing_mode not in {"do_not_bill", "prorated_immediately", "prorated_next_billing_period",
+                            "full_immediately", "full_next_billing_period"}:
+        raise ValueError("Choose a valid Paddle billing mode")
+    url = f"https://sandbox-api.paddle.com/subscriptions/{subscription_id}"
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    current = requests.get(url, headers=headers, timeout=15)
+    if current.status_code != 200:
+        raise ValueError(f"Paddle subscription lookup failed ({current.status_code})")
+    data = current.json().get("data", {})
+    if data.get("status") not in {"active", "trialing"} or len(data.get("items", [])) != 1:
+        raise ValueError("Paddle subscription is not an active single-plan subscription")
+    if data["items"][0].get("price", {}).get("id") == price_id:
+        return "already_applied"
+    response = requests.patch(url, headers=headers, timeout=30, json={
+        "items": [{"price_id": price_id, "quantity": 1}],
+        "proration_billing_mode": billing_mode,
+    })
+    if response.status_code != 200:
+        code = response.json().get("error", {}).get("code", "unknown")
+        raise ValueError(f"Paddle subscription upgrade failed ({code})")
+    updated = response.json().get("data", {})
+    if updated.get("id") != subscription_id or updated.get("items", [{}])[0].get("price", {}).get("id") != price_id:
+        raise ValueError("Paddle returned an unexpected subscription price")
+    return "applied"

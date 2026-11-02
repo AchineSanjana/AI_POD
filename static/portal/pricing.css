@@ -13,3 +13,10 @@
 .checkout-welcome h1 { margin: 12px 0; }
 .checkout-welcome p { line-height: 1.6; margin-bottom: 24px; }
 @media (max-width: 680px) { .sandbox-checkout .plan-grid { grid-template-columns: 1fr; } }
+.enterprise-quote { margin-top: 24px; }
+.enterprise-quote form { display: grid; gap: 12px; margin-top: 18px; }
+.enterprise-quote label { font-weight: 650; font-size: .84rem; }
+.enterprise-quote textarea { width: 100%; min-height: 110px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font: inherit; resize: vertical; }
+.enterprise-quote form .button { justify-self: start; }
+.enterprise-quote #enterpriseOffer { display: grid; justify-items: start; gap: 10px; margin-top: 18px; }
+.enterprise-quote #enterpriseOffer[hidden] { display: none; }

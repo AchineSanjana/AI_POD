@@ -55,7 +55,13 @@ In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signu
    ```powershell
    Get-Content billing_service/migrations/001_scale_checkout.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
    Get-Content billing_service/migrations/002_paddle_fulfillment.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
+   Get-Content billing_service/migrations/003_enterprise_quotes.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
    ```
+
+   For Enterprise quote requests, also run `scripts/configure_paddle_sandbox_enterprise.ps1`
+   and `scripts/initialize_enterprise_operator_token.ps1` from the repository root.
+   These set the permanent sandbox product ID and a private operator token in the
+   ignored env file. See [the Enterprise flow](enterprise_quote_flow.md).
 
    Apply the new environment values with:
 

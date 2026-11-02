@@ -37,7 +37,11 @@ from src.accounts.service import (
 from src.accounts.session import get_current_account
 from src.accounts.storage import get_account_by_id
 from src.monetization.access import personalization_allowed
-from src.monetization.entitlements import get_entitlement, activate_trial_entitlement, create_paddle_checkout, create_paddle_portal_session, get_paddle_catalog
+from src.monetization.entitlements import (
+    get_entitlement, activate_trial_entitlement, create_paddle_checkout,
+    create_paddle_portal_session, get_paddle_catalog, submit_enterprise_request,
+    get_enterprise_request, create_enterprise_checkout,
+)
 from src.utils.key_manager import get_tenant_public_key, issue_tenant_keys, issue_business_key, list_business_keys, revoke_business_key
 from src.api.rate_limiter import check_ip_rate_limit
 
@@ -262,6 +266,56 @@ class PaddleCheckoutRequest(BaseModel):
     interval: str = "month"
 
 
+class EnterpriseRequestBody(BaseModel):
+    requirements: str = Field(min_length=10, max_length=3000)
+
+
+class EnterpriseCheckoutBody(BaseModel):
+    request_id: str = Field(pattern=r"^[0-9a-fA-F-]{36}$")
+
+
+@router.post("/enterprise/request", summary="Request an Enterprise quote",
+             dependencies=[Depends(check_ip_rate_limit(scope="enterprise_request", limit=5))])
+def enterprise_request(
+    payload: EnterpriseRequestBody,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    try:
+        return submit_enterprise_request(
+            current_account["tenant_id"], current_account["company_name"],
+            current_account["email"], payload.requirements,
+        )
+    except Exception as exc:
+        logger.warning("Enterprise request failed for %s: %s", current_account["tenant_id"], type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Enterprise request is unavailable") from exc
+
+
+@router.get("/enterprise/quote", summary="Get this company's Enterprise quote")
+def enterprise_quote(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    try:
+        return get_enterprise_request(current_account["tenant_id"])
+    except Exception as exc:
+        logger.warning("Enterprise quote lookup failed for %s: %s", current_account["tenant_id"], type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Enterprise quote is unavailable") from exc
+
+
+@router.post("/enterprise/checkout", summary="Prepare this company's approved Enterprise checkout",
+             dependencies=[Depends(check_ip_rate_limit(scope="enterprise_checkout", limit=10))])
+def enterprise_checkout(
+    payload: EnterpriseCheckoutBody,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    try:
+        return create_enterprise_checkout(current_account["tenant_id"], payload.request_id)
+    except Exception as exc:
+        if getattr(getattr(exc, "response", None), "status_code", None) == 409:
+            raise HTTPException(status_code=409, detail="No purchasable Enterprise quote is available for this company") from exc
+        logger.warning("Enterprise checkout failed for %s: %s", current_account["tenant_id"], type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Enterprise checkout is unavailable") from exc
+
+
 @router.post("/paddle/portal-session", summary="Open Paddle's customer portal for this account",
              dependencies=[Depends(check_ip_rate_limit(scope="paddle_portal", limit=10))])
 def paddle_portal_session(
@@ -337,7 +391,7 @@ def activate_paid_package(
     tenant_id = current_account["tenant_id"]
     snapshot = get_entitlement(tenant_id, refresh=True)
     if (not snapshot or snapshot.get("stale") or snapshot.get("status") not in {"active", "trialing"}
-            or snapshot.get("plan_code") not in {"starter", "growth", "scale"}):
+            or snapshot.get("plan_code") not in {"starter", "growth", "scale", "enterprise"}):
         raise HTTPException(status_code=409, detail="Verified subscription has not arrived yet")
     if get_tenant_public_key(tenant_id):
         return {"status": snapshot["status"], "plan_code": snapshot["plan_code"], "keys_issued": False}
