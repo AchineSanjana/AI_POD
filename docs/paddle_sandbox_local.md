@@ -45,7 +45,7 @@ In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signu
 3. The persistent URL notification destination for `transaction.completed`,
    `subscription.created`, `subscription.updated`, `subscription.canceled`,
    `customer.created`, and `customer.updated` at
-   `https://seo-shore-ashley-trackbacks.trycloudflare.com/v1/paddle/webhook`
+   `https://YOUR-CURRENT-TUNNEL.trycloudflare.com/v1/paddle/webhook`
    is registered in the sandbox. Its signing secret is in the ignored local
    env file. If the temporary hostname changes, update this destination URL
    in Paddle and keep the same destination and signing secret.
