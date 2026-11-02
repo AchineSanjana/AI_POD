@@ -3,7 +3,7 @@
 
   const $ = (id) => document.getElementById(id);
   const accountSessionKey = 'aipod-account-session';
-  const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null, paddleCatalog: null, paddlePrices: {}, paddleToken: null, enterpriseQuote: null, enterprisePrice: null };
+  const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null, paddleCatalog: null, paddlePrices: {}, paddleToken: null };
   const activeTenant = () => state.activeBusiness?.tenant_id || state.account?.tenant_id;
   const activePublicKey = () => state.activeBusiness?.public_key || null;
   let toastTimer;
@@ -657,135 +657,6 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     }
   }
 
-  async function loadEnterpriseQuote() {
-    if (!state.token) return;
-    state.enterprisePrice = null;
-    $('enterpriseOffer').hidden = true;
-    $('enterpriseCheckoutButton').disabled = true;
-    try {
-      const quote = await request('/v1/accounts/enterprise/quote');
-      state.enterpriseQuote = quote;
-      $('enterpriseStatus').dataset.state = quote.status;
-      $('enterpriseRequestForm').hidden = ['requested', 'offered', 'accepted'].includes(quote.status);
-      if (quote.status === 'none') {
-        $('enterpriseStatus').textContent = 'Request a quote to agree on your price and capacity.';
-        return;
-      }
-      if (quote.status === 'requested') {
-        $('enterpriseStatus').textContent = 'Your request is saved. An operator must review it and prepare a private quote.';
-        return;
-      }
-      if (quote.status === 'expired') {
-        $('enterpriseStatus').textContent = 'This quote expired. Contact the team for a new offer.';
-        return;
-      }
-      if (quote.status === 'accepted') {
-        $('enterpriseStatus').textContent = 'Your Enterprise quote was accepted. Check your current package above.';
-        return;
-      }
-      if (quote.status !== 'offered' || !/^pri_[a-z0-9]{26}$/.test(quote.price_id)) {
-        throw new Error('Enterprise quote is incomplete.');
-      }
-      $('enterpriseOffer').hidden = false;
-      $('enterpriseOfferFrequency').textContent = quote.interval === 'year' ? 'per year' : 'per month';
-      $('enterpriseOfferPersonalized').textContent = number(quote.included_personalized);
-      $('enterpriseOfferEvents').textContent = number(quote.included_events);
-      $('enterpriseOfferRpm').textContent = number(quote.rate_limit_rpm) + ' / minute';
-      $('enterpriseOfferTerms').textContent = 'Allowances apply to each quoted billing period. Quote valid until ' + new Date(quote.expires_at).toLocaleDateString() + '. Final tax details appear in Paddle checkout.';
-      $('enterpriseCheckoutButton').hidden = Boolean(quote.requires_operator_upgrade);
-      if (!state.paddleToken) {
-        $('enterpriseOfferPrice').textContent = 'Price unavailable';
-        $('enterpriseStatus').textContent = 'Paddle checkout must load before you can review this quote.';
-        return;
-      }
-      const params = { items: [{ priceId: quote.price_id, quantity: 1 }] };
-      if (state.paddleCatalog?.country_code) params.address = { countryCode: state.paddleCatalog.country_code };
-      const preview = await Paddle.PricePreview(params);
-      const item = preview.data.details.lineItems.find((entry) => entry.price.id === quote.price_id);
-      if (!item?.formattedTotals?.total) throw new Error('Paddle did not return the Enterprise total.');
-      state.enterprisePrice = item.formattedTotals.total;
-      $('enterpriseOfferPrice').textContent = state.enterprisePrice;
-      $('enterpriseCheckoutButton').disabled = Boolean(quote.requires_operator_upgrade);
-      $('enterpriseStatus').textContent = quote.requires_operator_upgrade
-        ? 'Your account already has a subscription. Ask our team to apply this quote to it in Paddle; your package updates after the signed webhook.'
-        : 'Review the exact Paddle total before accepting this private quote.';
-    } catch (error) {
-      state.enterpriseQuote = null;
-      state.enterprisePrice = null;
-      $('enterpriseRequestForm').hidden = false;
-      $('enterpriseStatus').dataset.state = 'error';
-      $('enterpriseStatus').textContent = error.message;
-    }
-  }
-
-  async function submitEnterpriseRequest(event) {
-    event.preventDefault();
-    const form = $('enterpriseRequestForm');
-    if (!form.reportValidity()) return;
-    const button = $('enterpriseRequestButton');
-    setBusy(button, true, 'Request Enterprise quote');
-    try {
-      const responses = $('enterpriseResponses').valueAsNumber;
-      const events = $('enterpriseEvents').valueAsNumber;
-      const rpm = $('enterprisePeakRpm').valueAsNumber;
-      if (!Number.isSafeInteger(responses) || responses <= 5000000 ||
-          !Number.isSafeInteger(events) || events <= 50000000 ||
-          !Number.isSafeInteger(rpm) || rpm <= 3000) {
-        throw new Error('Enter expected capacity above Advanced for all three measures.');
-      }
-      const integration = $('enterpriseIntegration').selectedOptions[0].textContent;
-      const timeline = $('enterpriseTimeline').selectedOptions[0].textContent;
-      const billing = $('enterpriseBillingPreference').selectedOptions[0].textContent;
-      const notes = $('enterpriseRequirements').value.trim();
-      const requirements = [
-        'Expected personalized responses per month: ' + responses,
-        'Expected accepted tracking events per month: ' + events,
-        'Expected peak API requests per minute: ' + rpm,
-        'Integration focus: ' + integration,
-        'Target start: ' + timeline,
-        'Billing preference: ' + billing,
-        'Additional context: ' + (notes || 'None provided')
-      ].join('\n');
-      await request('/v1/accounts/enterprise/request', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requirements })
-      });
-      form.reset();
-      await loadEnterpriseQuote();
-    } catch (error) {
-      $('enterpriseStatus').dataset.state = 'error';
-      $('enterpriseStatus').textContent = error.message;
-    } finally { setBusy(button, false, 'Send Enterprise brief →'); }
-  }
-
-  async function startEnterpriseCheckout() {
-    const quote = state.enterpriseQuote;
-    if (!quote || quote.status !== 'offered' || !state.enterprisePrice) return;
-    const button = $('enterpriseCheckoutButton');
-    setBusy(button, true, 'Review Enterprise checkout');
-    try {
-      const checkout = await request('/v1/accounts/enterprise/checkout', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ request_id: quote.request_id })
-      });
-      if (checkout.environment !== 'sandbox' || checkout.price_id !== quote.price_id ||
-          checkout.client_token !== state.paddleToken) {
-        throw new Error('The Enterprise quote changed. Refresh before checkout.');
-      }
-      sessionStorage.setItem('aipod-paddle-pending', checkout.intent_id);
-      Paddle.Checkout.open({
-        items: [{ priceId: quote.price_id, quantity: 1 }],
-        customData: { intent_id: checkout.intent_id },
-        customer: { email: state.email },
-        settings: { displayMode: 'overlay', variant: 'one-page', successUrl: window.location.origin + '/welcome' }
-      });
-      $('enterpriseStatus').textContent = 'Complete your Enterprise sandbox checkout in Paddle.';
-    } catch (error) {
-      sessionStorage.removeItem('aipod-paddle-pending');
-      $('enterpriseStatus').textContent = error.message;
-    } finally { setBusy(button, false, 'Review Enterprise checkout'); }
-  }
-
   async function loadPaddleCatalog() {
     $('checkoutStatus').textContent = 'Loading localized sandbox prices…';
     try {
@@ -821,13 +692,11 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
       state.paddlePrices = prices;
       renderPaddlePricing();
       $('checkoutStatus').textContent = 'Sandbox prices shown for your location. Final tax details appear in checkout.';
-      await loadEnterpriseQuote();
     } catch (error) {
       state.paddleCatalog = null;
       state.paddlePrices = {};
       renderPaddlePricing();
       $('checkoutStatus').textContent = error.message || 'Could not load Paddle prices.';
-      await loadEnterpriseQuote();
     }
   }
 
@@ -952,8 +821,6 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   document.querySelectorAll('input[name="billingInterval"]').forEach((input) => input.addEventListener('change', renderPaddlePricing));
   $('checkPayment').addEventListener('click', checkPayment);
   $('managePaddleSubscription').addEventListener('click', openPaddlePortal);
-  $('enterpriseRequestForm').addEventListener('submit', submitEnterpriseRequest);
-  $('enterpriseCheckoutButton').addEventListener('click', startEnterpriseCheckout);
   $('keyDialogDone').addEventListener('click', closeKeyDialog);
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());
   document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));

@@ -4,7 +4,7 @@
 
 ## Proposal in one paragraph
 
-AI-POD has three publicly priced Paddle sandbox plans: Starter, Pro, and Advanced. Enterprise now has a separate product and custom quote path: an operator approves terms before the company sees a private checkout. A company sees a localized Paddle total and completes checkout; a signed Paddle message updates database access. The three public tiers were tested in sandbox. The new Enterprise checkout still needs an end-to-end sandbox purchase. Prices, annual allowances, usage enforcement, and the live account need approval before real payments.
+AI-POD has three publicly priced Paddle sandbox plans: Starter, Pro, and Advanced. Enterprise has a separate sandbox product and custom quote API, but its card and detailed checkout section are currently removed from the company portal. Paddle's signed messages still update database access for subscriptions. The three public tiers were tested in sandbox. Enterprise needs a restored customer journey and an end-to-end sandbox purchase before it can be offered. Prices, annual allowances, usage enforcement, and the live account need approval before real payments.
 
 ## Why this matters
 
@@ -31,7 +31,7 @@ A separate older idea is a **14-day trial without a card**. It should not be des
 
 **Advanced** is for larger integrations. It has five times Pro's personalized and event allowances, with a configured 3,000-request-per-minute policy. Its benefit is more capacity with a planned capacity review. It does not include a proven service-level agreement or dedicated infrastructure.
 
-**Enterprise** is a paid pilot and negotiated route for a customer needing special volume, integration, data mapping, or support. The sandbox has an Enterprise product and a private checkout after an operator sets the agreed price and capacity. Every new Enterprise quote must exceed Advanced's three capacity values: 5 million personalized responses, 50 million accepted events, and 3,000 requests per minute. Service levels and delivery scope must still be agreed separately. An existing subscriber is upgraded on its current subscription by an operator.
+**Enterprise** is a proposed paid pilot and negotiated route for a customer needing special volume, integration, data mapping, or support. The sandbox has an Enterprise product and operator quote API, while the customer-facing checkout section is removed. Every new Enterprise quote must exceed Advanced's three capacity values: 5 million personalized responses, 50 million accepted events, and 3,000 requests per minute. Service levels and delivery scope must still be agreed separately. An existing subscriber can be upgraded on its current subscription by an operator.
 
 All three priced tiers share the core AI-POD flow: company login, dataset onboarding, hosted recommendations, a public website key and private backend key, usage visibility, and access to Paddle's separate billing portal after subscription. The model must be trained on the company's data before personalized recommendations are useful.
 
@@ -132,7 +132,7 @@ Say: **"The sandbox checkout works. Live payments need approved prices, annual l
 
 **Who pays: the shopper or the company?** The company subscribes to AI-POD. Its shoppers do not buy an AI-POD package.
 
-**Why four names but only three public checkout buttons?** Starter, Pro, and Advanced have public prices. Enterprise checkout appears only in the requesting company's account after an operator approves a quote; an existing subscriber is upgraded on its current subscription.
+**Why only three checkout buttons?** Starter, Pro, and Advanced have public prices. The Enterprise section was removed from the portal; its product and quote API remain for future use or an operator-managed subscription change.
 
 **What is the practical difference between Starter, Pro, and Advanced?** Each step adds more included personalized responses, more accepted tracking events, and a higher configured rate value. The same basic product workflow remains available.
 

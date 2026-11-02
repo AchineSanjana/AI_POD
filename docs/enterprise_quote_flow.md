@@ -2,15 +2,11 @@
 
 Enterprise is a negotiated company subscription. There is one permanent Paddle sandbox product, `AI-POD Enterprise` (`pro_01m6ey3z7t9sbkgr0k4qtqb2j4`). It has no public fixed price. Each approved company request gets its own monthly or annual Paddle price and agreed usage limits. No production payment is taken by this setup.
 
-## What the company does
+## Current portal status
 
-1. Sign in to the company portal and open **Usage & plan**.
-2. Under **Enterprise for your company**, describe the expected recommendations, tracking events, integration, and support needs. Click **Request Enterprise quote**.
-3. The team agrees on a USD price, billing interval, recommendation allowance, event allowance, and rate limit. The quote must exceed Advanced on all three capacity measures: more than 5 million personalized responses, more than 50 million accepted events, and more than 3,000 requests per minute. Contract terms such as support and delivery scope are agreed separately; this screen does not promise them automatically.
-4. The approved quote appears in this account. Paddle supplies the displayed localized total. If the company has no active Paddle subscription, click **Review Enterprise checkout** and complete the sandbox checkout. The test card is `4242 4242 4242 4242`, with any future expiry and valid CVC.
-5. Paddle redirects to `/welcome`. Access starts only when the signed Paddle transaction and subscription events are processed. **Check payment status** refreshes the account.
+The Enterprise card, its **Explore Enterprise** link, and the detailed quote section were removed from the company portal. Companies currently see Starter, Pro, and Advanced checkout only. The Enterprise product, quote records, authenticated account API routes, and webhook provisioning remain available to the team, but there is no customer-facing Enterprise purchase flow on the page.
 
-If the company already has an active Starter, Pro, or Advanced subscription, the quote is shown without a second checkout button. The team applies the quoted price to that existing subscription through the operator endpoint below. The resulting `subscription.updated` webhook changes the package and limits without creating a second subscription. Agree on billing treatment with the company before making the change.
+An operator can still agree on a USD price, billing interval, recommendation allowance, event allowance, and rate limit. A new quote must exceed Advanced on all three capacity measures: more than 5 million personalized responses, more than 50 million accepted events, and more than 3,000 requests per minute. Support and delivery scope require a separate agreement. An existing subscriber can be moved to the quoted price on its current Paddle subscription through the operator endpoint below, after agreeing on billing treatment.
 
 ## What the operator configures
 
@@ -52,4 +48,4 @@ docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.ym
 
 `enterprise_requests` in the sandbox PostgreSQL `paddle_sandbox_db` Docker volume stores the company request, negotiated limits, price ID, and accepted subscription ID. `paddle_checkout_intents` binds new checkout to its account and private price. Verified Paddle webhooks update `paddle_customers`, `paddle_subscriptions`, and `tenant_entitlements`; that entitlement row controls access. Paddle itself stores the product, private prices, transactions, customers, and subscriptions. These are persistent system records.
 
-There is no negotiated Enterprise price or subscription until a company requests a quote and an operator approves terms. Verify a real sandbox checkout and webhook delivery before treating the path as accepted for release. Live checkout needs its own production configuration and approval.
+There is no negotiated Enterprise price or subscription until a quote request is recorded and an operator approves terms. The customer-facing Enterprise purchase flow is currently hidden, so a sandbox checkout cannot be completed from the portal. Restore and verify that flow before offering it to companies. Live checkout needs its own production configuration and approval.
