@@ -225,14 +225,41 @@
   function renderExamples() {
     if (!state.account) return;
     const key = activePublicKey();
+    const origin = window.location.origin;
+    $('apiExample').textContent = `# Install once: pip install requests
+import os
+import requests
+
+AI_POD_URL = "${origin}"
+PRIVATE_KEY = os.environ["AI_POD_PRIVATE_KEY"]
+
+def get_recommendations(customer_id):
+    response = requests.get(
+        f"{AI_POD_URL}/v1/recommendations",
+        headers={"X-API-Key": PRIVATE_KEY},
+        params={"customer_id": customer_id, "top_n": 5},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json()["recommendations"]
+
+# Call on your server with a customer ID from your dataset:
+items = get_recommendations("YOUR_CUSTOMER_ID")`;
     if (!key) {
-      $('apiExample').textContent = 'Choose a trial or paid package to receive an API key.';
-      $('sdkExample').textContent = 'Your browser SDK key will appear after package activation.';
+      $('sdkExample').textContent = 'Activate a package to receive a public key for this business.';
       return;
     }
-    const origin = window.location.origin;
-    $('apiExample').textContent = `curl -H "X-API-Key: ${key}" -H "X-Session-ID: browser-session-42" "${origin}/v1/recommendations?customer_id=YOUR_CUSTOMER_ID&top_n=5"`;
-    $('sdkExample').textContent = `<script src="${origin}/sdk.js" data-tenant-key="${key}"></script>`;
+    $('sdkExample').textContent = `<div id="ai-pod-recommendations"></div>
+<script src="${origin}/sdk.js" data-tenant-key="${key}"></script>
+<script>
+  // Use the same customer ID that appears in your training data.
+  AIPod.identify("YOUR_CUSTOMER_ID");
+  AIPod.getRecommendations().then((items) => {
+    AIPod.renderWidget("ai-pod-recommendations", items);
+  });
+  // On a product page, send the product ID from your catalog:
+  // AIPod.track("view", "YOUR_PRODUCT_ID");
+</script>`;
   }
 
   async function loadBusinesses() {
