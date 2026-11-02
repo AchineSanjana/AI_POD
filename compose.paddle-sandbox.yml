@@ -1,0 +1,83 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aipod
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.paddle-sandbox.local}
+      POSTGRES_DB: aipod
+    volumes:
+      - paddle_sandbox_db:/var/lib/postgresql/data
+      - ./billing_service/schema.sql:/docker-entrypoint-initdb.d/01-billing.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aipod -d aipod"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  billing:
+    build:
+      context: .
+      dockerfile: billing_service/Dockerfile.api
+    environment:
+      BILLING_DATABASE_URL: postgresql://aipod:${POSTGRES_PASSWORD}@db:5432/aipod
+      BILLING_INTERNAL_TOKEN: ${BILLING_INTERNAL_TOKEN:?Set BILLING_INTERNAL_TOKEN}
+      BILLING_SIGNING_SECRET: ${BILLING_SIGNING_SECRET:?Set BILLING_SIGNING_SECRET}
+      PADDLE_SANDBOX_CLIENT_TOKEN: ${PADDLE_SANDBOX_CLIENT_TOKEN:-}
+      PADDLE_SANDBOX_STARTER_PRICE_ID: ${PADDLE_SANDBOX_STARTER_PRICE_ID:-}
+      PADDLE_SANDBOX_GROWTH_PRICE_ID: ${PADDLE_SANDBOX_GROWTH_PRICE_ID:-}
+      PADDLE_SANDBOX_WEBHOOK_SECRET: ${PADDLE_SANDBOX_WEBHOOK_SECRET:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  engine:
+    build: .
+    environment:
+      AI_POD_ENV: staging
+      STORAGE_BACKEND: local
+      ACCOUNT_DATABASE_URL: postgresql://aipod:${POSTGRES_PASSWORD}@db:5432/aipod
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}
+      BILLING_API_URL: http://billing:8001
+      BILLING_INTERNAL_TOKEN: ${BILLING_INTERNAL_TOKEN:?Set BILLING_INTERNAL_TOKEN}
+      BILLING_SIGNING_SECRET: ${BILLING_SIGNING_SECRET:?Set BILLING_SIGNING_SECRET}
+      MONETIZATION_KEY_GATING: "true"
+    volumes:
+      - paddle_sandbox_config:/app/config
+      - paddle_sandbox_data:/app/data
+      - paddle_sandbox_models:/app/models
+      - paddle_sandbox_status:/app/status
+    depends_on:
+      db:
+        condition: service_healthy
+      billing:
+        condition: service_started
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/paddle-sandbox/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - engine
+      - billing
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://gateway:80
+    depends_on:
+      - gateway
+    profiles:
+      - tunnel
+    restart: unless-stopped
+
+volumes:
+  paddle_sandbox_db:
+  paddle_sandbox_config:
+  paddle_sandbox_data:
+  paddle_sandbox_models:
+  paddle_sandbox_status:
