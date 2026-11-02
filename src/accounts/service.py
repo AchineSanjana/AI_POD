@@ -26,6 +26,7 @@ from src.accounts.storage import (
     get_accounts_records,
     save_account_record,
 )
+from src.accounts.database import AccountConflictError
 from src.utils.config import get_tenant_auth_records, load_config
 from src.utils.key_manager import (
     get_tenant_public_key,
@@ -229,7 +230,19 @@ def signup_company_account(
         "businesses": [{"tenant_id": tenant_id, "name": clean_company, "created_at": now_iso}],
     }
 
-    save_account_record(account_id, record, config=cfg)
+    for attempt in range(4):
+        try:
+            save_account_record(account_id, record, config=cfg, create=True)
+            break
+        except AccountConflictError as exc:
+            if get_account_by_email(clean_email, config=cfg) is not None:
+                raise DuplicateEmailError("Account with this email already exists") from exc
+            if attempt == 3:
+                raise AccountError("Could not allocate a unique company identity") from exc
+            # A second signup can claim the same company slug concurrently.
+            tenant_id = generate_unique_tenant_id(clean_company, config=cfg)
+            record["tenant_id"] = tenant_id
+            record["businesses"][0]["tenant_id"] = tenant_id
 
     # In package mode, account creation alone does not grant engine credentials.
     if package_key_gating_enabled():
@@ -251,12 +264,7 @@ def signup_company_account(
     sk = key_bundle["sk"]
     pk = key_bundle["pk"]
 
-    logger.info(
-        "Created company account '%s' (tenant_id='%s') and issued keys for '%s'",
-        account_id,
-        tenant_id,
-        clean_email,
-    )
+    logger.info("Created company account '%s' (tenant_id='%s')", account_id, tenant_id)
 
     security_note = (
         "The private key is shown here once and will not be retrievable in "
@@ -311,7 +319,7 @@ def login_company_account(
         expires_in=DEFAULT_EXPIRY_SECONDS,
     )
 
-    logger.info("Account login successful for '%s' (%s)", account_id, clean_email)
+    logger.info("Account login successful for '%s'", account_id)
     return {
         "access_token": token,
         "session_token": token,

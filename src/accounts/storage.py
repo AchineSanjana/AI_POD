@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from src.utils.config import load_config, resolve_path
+from src.accounts import database
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ def get_accounts_records(
             }
         }
     """
+    if database.enabled():
+        return database.all_records()
     backend, storage_cfg = _get_storage_context(config)
 
     if backend == "s3":
@@ -148,6 +151,8 @@ def get_account_by_id(
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Look up an account record by account_id."""
+    if database.enabled():
+        return database.by_id(account_id)
     accounts = get_accounts_records(config)
     return accounts.get(account_id.strip())
 
@@ -160,6 +165,8 @@ def get_account_by_email(
 
     Returns (account_id, record) or None.
     """
+    if database.enabled():
+        return database.by_email(email)
     clean_email = email.strip().lower()
     accounts = get_accounts_records(config)
     for acc_id, record in accounts.items():
@@ -196,6 +203,8 @@ def save_account_record(
     account_id: str,
     record: dict[str, Any],
     config: dict[str, Any] | None = None,
+    *,
+    create: bool = False,
 ) -> dict[str, Any]:
     """Persist an account record to secure storage.
 
@@ -210,6 +219,10 @@ def save_account_record(
     clean_account_id = account_id.strip()
     if not clean_account_id:
         raise ValueError("account_id cannot be blank")
+
+    if database.enabled():
+        database.save(clean_account_id, record, create=create)
+        return record
 
     backend, storage_cfg = _get_storage_context(config)
 

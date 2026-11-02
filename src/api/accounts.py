@@ -319,11 +319,6 @@ def signup(payload: AccountSignupRequest) -> AccountSignupResponse:
     """
     try:
         # Note: Password is never logged or exposed
-        logger.info(
-            "Processing signup request for company '%s' (email: '%s')",
-            payload.company_name,
-            payload.email,
-        )
         result = signup_company_account(
             company_name=payload.company_name,
             email=payload.email,
@@ -362,6 +357,7 @@ def signup(payload: AccountSignupRequest) -> AccountSignupResponse:
     "/login",
     status_code=status.HTTP_200_OK,
     response_model=AccountLoginResponse,
+    dependencies=[Depends(check_ip_rate_limit(scope="login", limit=10))],
     summary="Log in to company account",
     description=(
         "Authenticates company credentials and issues a signed JWT session token."

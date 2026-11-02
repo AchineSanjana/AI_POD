@@ -10,6 +10,7 @@ __pycache__/
 config/tenants_auth.local.yaml
 config/shopify_connections.local.yaml
 config/accounts.local.yaml
+config/accounts.sqlite3*
 tenants_auth.json*
 
 

@@ -133,6 +133,28 @@ python scripts/generate_evaluation_results.py --tenant_id movielens_demo
 
 ## Multi-Tenant API Serving
 
+For database-backed signup and login, set `ACCOUNT_DATABASE_URL` before starting
+the API. A local example is `sqlite:///config/accounts.sqlite3`; deployed API
+replicas should share a PostgreSQL database via a `postgresql://...` URL. The
+database creates an `accounts` table with unique email and tenant IDs. Apply
+`infrastructure/accounts.sql` to PostgreSQL before deployment. Accounts
+already stored in `config/accounts.local.yaml` or AWS SSM are not migrated
+automatically. Run `python -m scripts.migrate_accounts_to_database` with the
+destination `ACCOUNT_DATABASE_URL` set before switching an existing deployment.
+Keep `JWT_SECRET_KEY` identical across replicas and set it to a unique value of at
+least 32 bytes in production. Signup uses bcrypt, login returns a one-hour
+session JWT, and `/v1/accounts/me` checks that token against the current account.
+Set `MONETIZATION_KEY_GATING=true` to withhold API keys until a billing grant is
+activated. This does not enable payments or hard quotas by itself.
+
+PowerShell local example:
+
+```powershell
+$env:ACCOUNT_DATABASE_URL = "sqlite:///config/accounts.sqlite3"
+$env:MONETIZATION_KEY_GATING = "true"
+venv\Scripts\python.exe -m uvicorn src.api.app:app --host 127.0.0.1 --port 8000
+```
+
 Start the FastAPI serving service:
 
 ```bash

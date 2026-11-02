@@ -124,6 +124,13 @@ def get_current_account(
             detail="Account not found or inactive",
         )
 
+    if (payload.get("tenant_id") != account_record.get("tenant_id")
+            or payload.get("email") != str(account_record.get("email", "")).lower()):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session no longer matches this account. Please log in again.",
+        )
+
     account_data = dict(account_record)
     account_data["account_id"] = account_id
     return account_data

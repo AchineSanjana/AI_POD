@@ -78,6 +78,9 @@ In opt-in package mode (`MONETIZATION_KEY_GATING=true`), signup creates the comp
 
 ### 0. Commercial and security gates
 
+- [x] Add transactional database-backed signup/login storage with unique email and tenant constraints; keep PostgreSQL as the shared deployment target.
+- [ ] Migrate existing account records, configure the production database, and verify signup/login through the deployed API.
+
 - [ ] Recruit 3–5 design partners and record their workflows, volumes, alternatives, and willingness to pay.
 - [ ] Measure production cost by tenant and load-test each proposed tier.
 - [ ] Resolve existing API auth and tenant-isolation test failures before any billing launch.
