@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -130,10 +131,21 @@ def _entitlement_status(status: str) -> str:
     return "past_due" if status == "past_due" else "suspended"
 
 
+def _plan_for_price(price_id: str, checkout_price_id: str, checkout_plan: str) -> str:
+    if price_id == checkout_price_id:
+        return checkout_plan
+    for code in PLAN_LIMITS:
+        for interval in ("MONTH", "YEAR"):
+            if os.environ.get(f"PADDLE_SANDBOX_{code.upper()}_{interval}_PRICE_ID") == price_id:
+                return code
+    raise HTTPException(status_code=409, detail="Paddle subscription price is not in the configured catalog")
+
+
 def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
     """Grant after a verified trial or payment and current subscription state exist."""
     row = conn.execute(
-        "SELECT i.tenant_id, i.plan_code, s.status, s.period_start, s.period_end "
+        "SELECT i.tenant_id, i.plan_code, i.price_id AS checkout_price_id, "
+        "s.price_id AS current_price_id, s.status, s.period_start, s.period_end "
         "FROM paddle_checkout_intents AS i JOIN paddle_subscriptions AS s "
         "ON s.subscription_id = i.subscription_id "
         "WHERE i.subscription_id = %s AND i.status IN ('paid', 'trialing') "
@@ -146,7 +158,8 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
     start, end = row["period_start"], row["period_end"]
     if not start or not end or end <= start:
         return False
-    personalized, events, rpm = PLAN_LIMITS[row["plan_code"]]
+    plan_code = _plan_for_price(row["current_price_id"], row["checkout_price_id"], row["plan_code"])
+    personalized, events, rpm = PLAN_LIMITS[plan_code]
     conn.execute(
         "INSERT INTO tenant_entitlements (tenant_id, plan_code, status, period_start, period_end, "
         "included_personalized, included_events, rate_limit_rpm, allow_overage) "
@@ -155,7 +168,7 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
         "period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end, "
         "included_personalized = EXCLUDED.included_personalized, included_events = EXCLUDED.included_events, "
         "rate_limit_rpm = EXCLUDED.rate_limit_rpm, revision = tenant_entitlements.revision + 1, updated_at = NOW()",
-        (row["tenant_id"], row["plan_code"], _entitlement_status(row["status"]),
+        (row["tenant_id"], plan_code, _entitlement_status(row["status"]),
          start.date(), end.date(), personalized, events, rpm),
     )
     return True

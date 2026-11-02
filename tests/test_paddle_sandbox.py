@@ -54,10 +54,11 @@ class BillingConnection:
         if "UPDATE tenant_entitlements SET status = %s" in sql:
             self.status = params[0]
         if "INSERT INTO paddle_subscriptions AS s" in sql:
-            self.subscription = {"tenant_id": params[2], "status": params[3],
+            self.subscription = {"tenant_id": params[2], "status": params[3], "price_id": params[4],
                                  "period_start": params[8], "period_end": params[9]}
         if "INSERT INTO tenant_entitlements" in sql:
             self.status = params[2]
+            self.entitlement_plan = params[1]
         return self
 
     def fetchone(self):
@@ -71,7 +72,9 @@ class BillingConnection:
             if "JOIN paddle_subscriptions AS s" in self.sql:
                 if self.subscription and self.intent["status"] in {"paid", "trialing"}:
                     return {**self.subscription, "tenant_id": self.intent["tenant_id"],
-                            "plan_code": self.intent["plan_code"]}
+                            "plan_code": self.intent["plan_code"],
+                            "checkout_price_id": self.intent["price_id"],
+                            "current_price_id": self.subscription["price_id"]}
                 return None
             if "WHERE subscription_id" in self.sql:
                 return {**self.intent, "intent_id": self.intent_id} if self.params[0] == self.subscription_id else None
@@ -244,3 +247,33 @@ def test_portal_session_uses_authenticated_tenant_lookup(monkeypatch):
             assert calls == [("ctm_server", ["sub_server"])]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_verified_plan_upgrade_changes_entitlement_limits(monkeypatch):
+    monkeypatch.setenv("PADDLE_SANDBOX_WEBHOOK_SECRET", "pdl_ntfset_test")
+    upgraded_price = "pri_" + "u" * 26
+    monkeypatch.setenv("PADDLE_SANDBOX_GROWTH_MONTH_PRICE_ID", upgraded_price)
+    db = BillingConnection()
+    db.intent["status"] = "paid"
+    db.subscription_id = "sub_" + "s" * 26
+    db.intent["subscription_id"] = db.subscription_id
+    db.subscription = {"tenant_id": "company_one", "status": "active", "price_id": PRICE_ID,
+                       "period_start": datetime(2026, 11, 1, tzinfo=timezone.utc),
+                       "period_end": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+    monkeypatch.setattr(billing_app, "webhook_connection", lambda: nullcontext(db))
+    event = {
+        "event_id": "evt_" + "u" * 26, "event_type": "subscription.updated",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "data": {"id": db.subscription_id, "customer_id": "ctm_" + "c" * 26,
+                 "status": "active", "items": [{"price": {"id": upgraded_price,
+                 "product_id": "pro_" + "p" * 26}}],
+                 "current_billing_period": {"starts_at": "2026-11-01T00:00:00Z",
+                                            "ends_at": "2026-12-01T00:00:00Z"}},
+    }
+    body = json.dumps(event).encode()
+    with TestClient(app) as client:
+        response = client.post("/v1/paddle/webhook", content=body,
+                               headers={"Paddle-Signature": _signed(body)})
+    assert response.status_code == 200, response.text
+    assert db.subscription["price_id"] == upgraded_price
+    assert db.entitlement_plan == "growth"
