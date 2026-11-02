@@ -59,9 +59,9 @@ class EnterpriseRequest(BaseModel):
 class EnterpriseOffer(BaseModel):
     amount_minor: int = Field(ge=100, le=100_000_000)
     interval: str
-    included_personalized: int = Field(gt=0, le=10_000_000_000)
-    included_events: int = Field(gt=0, le=100_000_000_000)
-    rate_limit_rpm: int = Field(gt=0, le=100_000)
+    included_personalized: int = Field(gt=5_000_000, le=10_000_000_000)
+    included_events: int = Field(gt=50_000_000, le=100_000_000_000)
+    rate_limit_rpm: int = Field(gt=3_000, le=100_000)
 
 
 class EnterpriseCheckoutRequest(BaseModel):
@@ -359,7 +359,8 @@ def request_enterprise(
         raise HTTPException(status_code=409, detail="Enterprise requests belong to the company account")
     existing = conn.execute(
         "SELECT request_id, status FROM enterprise_requests WHERE tenant_id = %s "
-        "AND status IN ('requested', 'offered') ORDER BY created_at DESC LIMIT 1",
+        "AND (status = 'requested' OR (status = 'offered' AND expires_at > NOW())) "
+        "ORDER BY created_at DESC LIMIT 1",
         (tenant_id,),
     ).fetchone()
     if existing:

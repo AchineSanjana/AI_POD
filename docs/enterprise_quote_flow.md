@@ -6,7 +6,7 @@ Enterprise is a negotiated company subscription. There is one permanent Paddle s
 
 1. Sign in to the company portal and open **Usage & plan**.
 2. Under **Enterprise for your company**, describe the expected recommendations, tracking events, integration, and support needs. Click **Request Enterprise quote**.
-3. The team agrees on a USD price, billing interval, recommendation allowance, event allowance, and rate limit. Contract terms such as support and delivery scope are agreed separately; this screen does not promise them automatically.
+3. The team agrees on a USD price, billing interval, recommendation allowance, event allowance, and rate limit. The quote must exceed Advanced on all three capacity measures: more than 5 million personalized responses, more than 50 million accepted events, and more than 3,000 requests per minute. Contract terms such as support and delivery scope are agreed separately; this screen does not promise them automatically.
 4. The approved quote appears in this account. Paddle supplies the displayed localized total. If the company has no active Paddle subscription, click **Review Enterprise checkout** and complete the sandbox checkout. The test card is `4242 4242 4242 4242`, with any future expiry and valid CVC.
 5. Paddle redirects to `/welcome`. Access starts only when the signed Paddle transaction and subscription events are processed. **Check payment status** refreshes the account.
 

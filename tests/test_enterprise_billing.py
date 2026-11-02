@@ -6,7 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from billing_service import fulfillment, paddle
+from billing_service.app import EnterpriseOffer
 
 
 PRODUCT = "pro_" + "a" * 26
@@ -44,6 +47,17 @@ class Connection:
 
 
 class EnterpriseBillingTests(unittest.TestCase):
+    def test_quote_capacity_must_exceed_advanced(self):
+        base = {"amount_minor": 25000, "interval": "month",
+                "included_personalized": 5_000_001, "included_events": 50_000_001,
+                "rate_limit_rpm": 3001}
+        self.assertEqual(EnterpriseOffer(**base).rate_limit_rpm, 3001)
+        for key, advanced_limit in (("included_personalized", 5_000_000),
+                                    ("included_events", 50_000_000),
+                                    ("rate_limit_rpm", 3000)):
+            with self.subTest(key=key), self.assertRaises(ValidationError):
+                EnterpriseOffer(**{**base, key: advanced_limit})
+
     def test_custom_price_uses_sandbox_and_exact_minor_amount(self):
         request_id = uuid.uuid4()
         with patch.dict(os.environ, {

@@ -665,6 +665,8 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     try {
       const quote = await request('/v1/accounts/enterprise/quote');
       state.enterpriseQuote = quote;
+      $('enterpriseStatus').dataset.state = quote.status;
+      $('enterpriseRequestForm').hidden = ['requested', 'offered', 'accepted'].includes(quote.status);
       if (quote.status === 'none') {
         $('enterpriseStatus').textContent = 'Request a quote to agree on your price and capacity.';
         return;
@@ -685,7 +687,11 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
         throw new Error('Enterprise quote is incomplete.');
       }
       $('enterpriseOffer').hidden = false;
-      $('enterpriseOfferTerms').textContent = number(quote.included_personalized) + ' personalized responses and ' + number(quote.included_events) + ' accepted events per quoted ' + quote.interval + ' period. Valid until ' + new Date(quote.expires_at).toLocaleDateString() + '.';
+      $('enterpriseOfferFrequency').textContent = quote.interval === 'year' ? 'per year' : 'per month';
+      $('enterpriseOfferPersonalized').textContent = number(quote.included_personalized);
+      $('enterpriseOfferEvents').textContent = number(quote.included_events);
+      $('enterpriseOfferRpm').textContent = number(quote.rate_limit_rpm) + ' / minute';
+      $('enterpriseOfferTerms').textContent = 'Allowances apply to each quoted billing period. Quote valid until ' + new Date(quote.expires_at).toLocaleDateString() + '. Final tax details appear in Paddle checkout.';
       $('enterpriseCheckoutButton').hidden = Boolean(quote.requires_operator_upgrade);
       if (!state.paddleToken) {
         $('enterpriseOfferPrice').textContent = 'Price unavailable';
@@ -706,6 +712,8 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     } catch (error) {
       state.enterpriseQuote = null;
       state.enterprisePrice = null;
+      $('enterpriseRequestForm').hidden = false;
+      $('enterpriseStatus').dataset.state = 'error';
       $('enterpriseStatus').textContent = error.message;
     }
   }
@@ -717,15 +725,37 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     const button = $('enterpriseRequestButton');
     setBusy(button, true, 'Request Enterprise quote');
     try {
+      const responses = $('enterpriseResponses').valueAsNumber;
+      const events = $('enterpriseEvents').valueAsNumber;
+      const rpm = $('enterprisePeakRpm').valueAsNumber;
+      if (!Number.isSafeInteger(responses) || responses <= 5000000 ||
+          !Number.isSafeInteger(events) || events <= 50000000 ||
+          !Number.isSafeInteger(rpm) || rpm <= 3000) {
+        throw new Error('Enter expected capacity above Advanced for all three measures.');
+      }
+      const integration = $('enterpriseIntegration').selectedOptions[0].textContent;
+      const timeline = $('enterpriseTimeline').selectedOptions[0].textContent;
+      const billing = $('enterpriseBillingPreference').selectedOptions[0].textContent;
+      const notes = $('enterpriseRequirements').value.trim();
+      const requirements = [
+        'Expected personalized responses per month: ' + responses,
+        'Expected accepted tracking events per month: ' + events,
+        'Expected peak API requests per minute: ' + rpm,
+        'Integration focus: ' + integration,
+        'Target start: ' + timeline,
+        'Billing preference: ' + billing,
+        'Additional context: ' + (notes || 'None provided')
+      ].join('\n');
       await request('/v1/accounts/enterprise/request', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requirements: $('enterpriseRequirements').value.trim() })
+        body: JSON.stringify({ requirements })
       });
-      $('enterpriseRequirements').value = '';
+      form.reset();
       await loadEnterpriseQuote();
     } catch (error) {
+      $('enterpriseStatus').dataset.state = 'error';
       $('enterpriseStatus').textContent = error.message;
-    } finally { setBusy(button, false, 'Request Enterprise quote'); }
+    } finally { setBusy(button, false, 'Send Enterprise brief →'); }
   }
 
   async function startEnterpriseCheckout() {

@@ -31,7 +31,7 @@ A separate older idea is a **14-day trial without a card**. It should not be des
 
 **Advanced** is for larger integrations. It has five times Pro's personalized and event allowances, with a configured 3,000-request-per-minute policy. Its benefit is more capacity with a planned capacity review. It does not include a proven service-level agreement or dedicated infrastructure.
 
-**Enterprise** is a paid pilot and negotiated route for a customer needing special volume, integration, data mapping, or support. The sandbox now has an Enterprise product and a private checkout after an operator sets the agreed price and capacity. Service levels and delivery scope must still be agreed separately. An existing subscriber is upgraded on its current subscription by an operator.
+**Enterprise** is a paid pilot and negotiated route for a customer needing special volume, integration, data mapping, or support. The sandbox has an Enterprise product and a private checkout after an operator sets the agreed price and capacity. Every new Enterprise quote must exceed Advanced's three capacity values: 5 million personalized responses, 50 million accepted events, and 3,000 requests per minute. Service levels and delivery scope must still be agreed separately. An existing subscriber is upgraded on its current subscription by an operator.
 
 All three priced tiers share the core AI-POD flow: company login, dataset onboarding, hosted recommendations, a public website key and private backend key, usage visibility, and access to Paddle's separate billing portal after subscription. The model must be trained on the company's data before personalized recommendations are useful.
 
