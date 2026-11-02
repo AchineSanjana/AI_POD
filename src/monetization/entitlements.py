@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any
@@ -72,6 +73,26 @@ def get_paddle_catalog() -> dict[str, Any]:
             or not isinstance(document.get("tiers"), list)):
         raise ValueError("Invalid Paddle catalog response")
     return document
+
+
+def create_paddle_portal_session(tenant_id: str) -> str:
+    """Ask billing to mint a portal URL for the authenticated account owner."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise ValueError("Invalid tenant ID")
+    base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
+    token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
+    if not base_url or len(token) < 32:
+        raise RuntimeError("Billing service is not configured")
+    response = requests.post(
+        f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/portal-session",
+        headers={"X-Internal-Token": token}, timeout=12.0,
+    )
+    response.raise_for_status()
+    url = response.json().get("url", "")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".paddle.com"):
+        raise ValueError("Invalid Paddle customer portal URL")
+    return url
 
 
 def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "month") -> dict[str, Any]:

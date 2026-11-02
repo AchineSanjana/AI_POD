@@ -29,25 +29,31 @@ stay running, and restarting the tunnel can change its hostname.
 
 In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signup):
 
-1. Create Starter, Pro, and Advanced products with monthly and yearly prices,
-   and a client-side token. Add the `test_...` token and six `pri_...` price IDs to
-   `.env.paddle-sandbox.local`. An optional sandbox API key in this file is for
-   catalog management; the Docker services do not receive it, and the browser
-   never receives it. The Codex Paddle MCP needs `PADDLE_SANDBOX_API_KEY` in the
-   environment of the Codex process when it starts.
+1. The Starter, Pro, and Advanced products, six prices, seven-day trials, and
+   country overrides are in [the catalog mapping](paddle_sandbox_catalog.md).
+   Their IDs and the client-side token are in `.env.paddle-sandbox.local`.
+   The sandbox API key is used only by the server-side billing API to mint
+   customer portal sessions; the browser never receives it. The catalog setup
+   script `scripts/configure_paddle_sandbox_catalog.ps1` reads the same local
+   env file and reuses existing products and prices on a repeat run.
 2. Under **Checkout > Checkout configuration**, set the sandbox default
-   payment link to `https://YOUR-TUNNEL.trycloudflare.com/portal`. Paddle
-   requires a default payment link before checkout can open. The sandbox does
-   not require website approval.
-3. Create a URL notification destination for `transaction.completed`,
-   `subscription.updated`, and `subscription.canceled` at
-   `https://YOUR-TUNNEL.trycloudflare.com/v1/paddle/webhook`. Put that
-   destination's signing secret in `PADDLE_SANDBOX_WEBHOOK_SECRET` in the local
-   env file.
-4. For an existing local database, apply the Advanced tier migration once:
+   payment link to a deployed HTTPS page on your own domain that loads Paddle.js.
+   Paddle requires a default payment link before checkout can open. The
+   temporary tunnel hostname is not your own domain. Sandbox does not require
+   website approval.
+3. The persistent URL notification destination for `transaction.completed`,
+   `subscription.created`, `subscription.updated`, `subscription.canceled`,
+   `customer.created`, and `customer.updated` at
+   `https://seo-shore-ashley-trackbacks.trycloudflare.com/v1/paddle/webhook`
+   is registered in the sandbox. Its signing secret is in the ignored local
+   env file. If the temporary hostname changes, update this destination URL
+   in Paddle and keep the same destination and signing secret.
+4. For an existing local database, apply the Advanced tier and fulfillment
+   migrations once, without deleting any existing rows:
 
    ```powershell
    Get-Content billing_service/migrations/001_scale_checkout.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
+   Get-Content billing_service/migrations/002_paddle_fulfillment.sql -Raw | docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod
    ```
 
    Apply the new environment values with:

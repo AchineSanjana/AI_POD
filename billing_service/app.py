@@ -9,17 +9,22 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
+import re
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from billing_service.paddle import PLAN_LIMITS, catalog_config, checkout_config, verify_signature
+from billing_service.fulfillment import dispatch_verified_event, parse_verified_event
+from billing_service.paddle import catalog_config, checkout_config, create_portal_session_url, verify_signature
 
 app = FastAPI(title="AI-POD Billing Read API", docs_url=None, redoc_url=None, openapi_url=None)
+logger = logging.getLogger(__name__)
 
 METRICS = (
     "recommendation_personalized",
@@ -59,6 +64,49 @@ def paddle_catalog(_: None = Depends(require_internal_token)) -> dict[str, objec
 
 
 def get_connection():
+    import psycopg
+    from psycopg.rows import dict_row
+
+    dsn = os.environ.get("BILLING_DATABASE_URL", "")
+    if not dsn:
+        raise HTTPException(status_code=503, detail="Billing database is not configured")
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        yield conn
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/paddle/portal-session")
+def create_paddle_portal_session(
+    tenant_id: str,
+    _: None = Depends(require_internal_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    rows = conn.execute(
+        "SELECT s.customer_id, s.subscription_id FROM paddle_checkout_intents AS i "
+        "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
+        "JOIN paddle_customers AS c ON c.customer_id = s.customer_id "
+        "WHERE i.tenant_id = %s AND i.status IN ('paid', 'trialing') "
+        "ORDER BY i.updated_at DESC LIMIT 20",
+        (tenant_id,),
+    ).fetchall()
+    if not rows:
+        raise HTTPException(status_code=409, detail="Paddle subscription is still syncing")
+    customer_id = rows[0]["customer_id"]
+    subscription_ids = [row["subscription_id"] for row in rows if row["customer_id"] == customer_id]
+    try:
+        url = create_portal_session_url(customer_id, subscription_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Could not mint Paddle portal session for tenant %s: %s", tenant_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle customer portal is unavailable") from exc
+    return {"url": url}
+
+
+@contextmanager
+def webhook_connection():
+    """Open the database only after raw-body signature verification succeeds."""
     import psycopg
     from psycopg.rows import dict_row
 
@@ -262,105 +310,23 @@ def create_paddle_checkout(
             "environment": "sandbox"}
 
 
-def _event_period(data: dict[str, Any]) -> tuple[Any, Any]:
-    period = data.get("current_billing_period") or data.get("billing_period") or {}
-    try:
-        start = datetime.fromisoformat(period["starts_at"].replace("Z", "+00:00")).date()
-        end = datetime.fromisoformat(period["ends_at"].replace("Z", "+00:00")).date()
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(status_code=409, detail="Paddle billing period missing") from None
-    if end <= start:
-        raise HTTPException(status_code=409, detail="Invalid Paddle billing period")
-    return start, end
-
-
 @app.post("/v1/paddle/webhook", include_in_schema=False)
-async def paddle_webhook(request: Request, conn: Any = Depends(get_connection)) -> dict[str, str]:
+async def paddle_webhook(request: Request) -> dict[str, str]:
+    # Read the original bytes and verify with Paddle's SDK before parsing or opening the DB.
     body = await request.body()
     if len(body) > 256_000:
         raise HTTPException(status_code=413, detail="Webhook too large")
     secret = os.environ.get("PADDLE_SANDBOX_WEBHOOK_SECRET", "")
     if not verify_signature(body, request.headers.get("paddle-signature", ""), secret):
         raise HTTPException(status_code=401, detail="Invalid Paddle signature")
-    try:
-        event = json.loads(body)
-        event_id = event["event_id"]
-        event_type = event["event_type"]
-        occurred_at = datetime.fromisoformat(event["occurred_at"].replace("Z", "+00:00"))
-        data = event["data"]
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Malformed Paddle event") from None
-    if not isinstance(data, dict) or not isinstance(event_id, str):
-        raise HTTPException(status_code=400, detail="Malformed Paddle event")
-    with conn.transaction():
-        inserted = conn.execute(
-            "INSERT INTO paddle_webhook_events (event_id, event_type, occurred_at) VALUES (%s, %s, %s) "
-            "ON CONFLICT (event_id) DO NOTHING RETURNING event_id",
-            (event_id, event_type, occurred_at),
-        ).fetchone()
-        if not inserted:
-            return {"status": "duplicate"}
-        if event_type == "transaction.completed":
-            intent_id = (data.get("custom_data") or {}).get("intent_id")
-            if not intent_id or data.get("status") != "completed" or not data.get("subscription_id"):
-                return {"status": "ignored"}
-            intent = conn.execute(
-                "SELECT tenant_id, plan_code, price_id, status, transaction_id FROM paddle_checkout_intents "
-                "WHERE intent_id = %s FOR UPDATE", (intent_id,),
+    event = parse_verified_event(body)
+    with webhook_connection() as conn:
+        with conn.transaction():
+            inserted = conn.execute(
+                "INSERT INTO paddle_webhook_events (event_id, event_type, occurred_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (event_id) DO NOTHING RETURNING event_id",
+                (event.event_id, event.event_type, event.occurred_at),
             ).fetchone()
-            if not intent:
-                return {"status": "ignored"}
-            items = data.get("items") or []
-            if (len(items) != 1 or items[0].get("price", {}).get("id") != intent["price_id"]
-                    or items[0].get("quantity") != 1):
-                raise HTTPException(status_code=409, detail="Paddle price does not match checkout intent")
-            if intent["status"] == "paid":
-                return {"status": "already_paid"}
-            start, end = _event_period(data)
-            personalized, events, rpm = PLAN_LIMITS[intent["plan_code"]]
-            conn.execute(
-                "INSERT INTO tenant_entitlements (tenant_id, plan_code, status, period_start, period_end, "
-                "included_personalized, included_events, rate_limit_rpm, allow_overage) "
-                "VALUES (%s, %s, 'active', %s, %s, %s, %s, %s, FALSE) "
-                "ON CONFLICT (tenant_id) DO UPDATE SET plan_code = EXCLUDED.plan_code, status = 'active', "
-                "period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end, "
-                "included_personalized = EXCLUDED.included_personalized, included_events = EXCLUDED.included_events, "
-                "rate_limit_rpm = EXCLUDED.rate_limit_rpm, revision = tenant_entitlements.revision + 1, updated_at = NOW()",
-                (intent["tenant_id"], intent["plan_code"], start, end, personalized, events, rpm),
-            )
-            conn.execute(
-                "UPDATE paddle_checkout_intents SET status = 'paid', transaction_id = %s, subscription_id = %s, "
-                "last_event_at = %s, updated_at = NOW() WHERE intent_id = %s",
-                (data["id"], data["subscription_id"], occurred_at, intent_id),
-            )
-            return {"status": "activated"}
-        if event_type in {"subscription.updated", "subscription.canceled"}:
-            subscription_id = data.get("id")
-            intent = conn.execute(
-                "SELECT intent_id, tenant_id, plan_code, last_event_at FROM paddle_checkout_intents "
-                "WHERE subscription_id = %s FOR UPDATE", (subscription_id,),
-            ).fetchone()
-            if not intent or (intent["last_event_at"] and intent["last_event_at"] >= occurred_at):
-                return {"status": "ignored"}
-            mapped = {"active": "active", "past_due": "past_due", "paused": "suspended", "canceled": "suspended"}
-            status = mapped.get(data.get("status"))
-            if not status:
-                return {"status": "ignored"}
-            if status == "active":
-                start, end = _event_period(data)
-                conn.execute(
-                    "UPDATE tenant_entitlements SET status = %s, period_start = %s, period_end = %s, "
-                    "revision = revision + 1, updated_at = NOW() WHERE tenant_id = %s",
-                    (status, start, end, intent["tenant_id"]),
-                )
-            else:
-                conn.execute(
-                    "UPDATE tenant_entitlements SET status = %s, revision = revision + 1, "
-                    "updated_at = NOW() WHERE tenant_id = %s", (status, intent["tenant_id"]),
-                )
-            conn.execute(
-                "UPDATE paddle_checkout_intents SET last_event_at = %s, updated_at = NOW() WHERE intent_id = %s",
-                (occurred_at, intent["intent_id"]),
-            )
-            return {"status": status}
-        return {"status": "ignored"}
+            if not inserted:
+                return {"status": "duplicate"}
+            return {"status": dispatch_verified_event(conn, event)}

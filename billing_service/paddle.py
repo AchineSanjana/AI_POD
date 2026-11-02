@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import os
 import re
-import time
+from types import SimpleNamespace
+from urllib.parse import urlparse
+
+from paddle_billing import Client, Environment, Options
+from paddle_billing.Notifications import Secret, Verifier
+from paddle_billing.Resources.CustomerPortalSessions.Operations.CreateCustomerPortalSession import CreateCustomerPortalSession
 
 PLAN_LIMITS = {
     "starter": (100_000, 1_000_000, 120),
@@ -55,20 +58,30 @@ def checkout_config(plan_code: str, interval: str = "month") -> tuple[str, str]:
     return catalog["client_token"], tier["priceId"][interval]
 
 
-def verify_signature(body: bytes, header: str, secret: str, *, now: int | None = None) -> bool:
+def verify_signature(body: bytes, header: str, secret: str) -> bool:
+    """Verify the unmodified webhook bytes with Paddle's official Python SDK."""
     if not secret or not header:
         return False
-    fields: dict[str, list[str]] = {}
-    for part in header.split(";"):
-        key, sep, value = part.strip().partition("=")
-        if sep:
-            fields.setdefault(key, []).append(value)
     try:
-        timestamp = int(fields["ts"][0])
-        signatures = fields["h1"]
-    except (KeyError, ValueError, IndexError):
+        request = SimpleNamespace(body=body, headers={"Paddle-Signature": header})
+        return bool(Verifier(30).verify(request, Secret(secret)))
+    except (ValueError, TypeError, KeyError, IndexError):
         return False
-    if abs((now or int(time.time())) - timestamp) > 30:
-        return False
-    expected = hmac.new(secret.encode(), str(timestamp).encode() + b":" + body, hashlib.sha256).hexdigest()
-    return any(hmac.compare_digest(expected, signature) for signature in signatures)
+
+
+def create_portal_session_url(customer_id: str, subscription_ids: list[str]) -> str:
+    """Mint a fresh Paddle-hosted URL using a server-only sandbox API key."""
+    if os.environ.get("PADDLE_ENV") != "sandbox":
+        raise ValueError("Set PADDLE_ENV=sandbox before creating a customer portal session")
+    key = os.environ.get("PADDLE_SANDBOX_API_KEY", "").strip()
+    if not key.startswith("pdl_sdbx_apikey_"):
+        raise ValueError("Paddle sandbox API key is not configured")
+    client = Client(key, options=Options(Environment.SANDBOX), timeout=10.0, retry_count=1)
+    session = client.customer_portal_sessions.create(
+        customer_id, CreateCustomerPortalSession(subscription_ids=subscription_ids),
+    )
+    url = session.urls.general.overview
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".paddle.com"):
+        raise ValueError("Paddle returned an invalid customer portal URL")
+    return url

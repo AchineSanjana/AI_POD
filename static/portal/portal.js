@@ -705,7 +705,8 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     try {
       const result = await request('/v1/accounts/paddle/activate', { method: 'POST' });
       sessionStorage.removeItem('aipod-paddle-pending');
-      $('checkoutStatus').textContent = `${result.plan_code} package active. ${result.keys_issued ? 'Save your new keys now.' : 'Your existing keys remain valid.'}`;
+      const accessState = result.status === 'trialing' ? 'trial started' : 'package active';
+      $('checkoutStatus').textContent = `${result.plan_code} ${accessState}. ${result.keys_issued ? 'Save your new keys now.' : 'Your existing keys remain valid.'}`;
       if (result.keys_issued) {
         state.privateKey = result.private_key;
         state.account.public_key = result.public_key;
@@ -718,6 +719,23 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
         ? 'Payment is not confirmed yet. Wait for Paddle’s verified webhook, then check again.'
         : error.message;
     } finally { setBusy(button, false, 'Check payment status'); }
+  }
+
+  async function openPaddlePortal() {
+    const button = $('managePaddleSubscription');
+    setBusy(button, true, 'Open Paddle customer portal');
+    $('paddlePortalStatus').textContent = 'Creating your secure portal session…';
+    try {
+      const result = await request('/v1/accounts/paddle/portal-session', { method: 'POST' });
+      const url = new URL(result.url);
+      if (url.protocol !== 'https:' || !url.hostname.endsWith('.paddle.com')) {
+        throw new Error('Paddle returned an invalid customer portal URL.');
+      }
+      window.location.assign(url.href);
+    } catch (error) {
+      $('paddlePortalStatus').textContent = error.message;
+      setBusy(button, false, 'Open Paddle customer portal');
+    }
   }
 
   async function copyValue(kind) {
@@ -765,6 +783,7 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   $('paddlePricingCards').addEventListener('click', startPaddleCheckout);
   document.querySelectorAll('input[name="billingInterval"]').forEach((input) => input.addEventListener('change', renderPaddlePricing));
   $('checkPayment').addEventListener('click', checkPayment);
+  $('managePaddleSubscription').addEventListener('click', openPaddlePortal);
   $('keyDialogDone').addEventListener('click', closeKeyDialog);
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());
   document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));

@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import importlib
 import json
 import time
 from contextlib import nullcontext
@@ -10,9 +11,12 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from billing_service.app import app, create_paddle_checkout, get_connection
+from billing_service.app import app, create_paddle_checkout
 from billing_service.app import SandboxCheckoutRequest
+from billing_service.fulfillment import paid_access_granted
 from billing_service.paddle import catalog_config, verify_signature
+
+billing_app = importlib.import_module("billing_service.app")
 
 
 PRICE_ID = "pri_" + "a" * 26
@@ -23,10 +27,12 @@ class BillingConnection:
     def __init__(self):
         self.intent_id = str(uuid4())
         self.intent = {"tenant_id": "company_one", "plan_code": "starter", "price_id": PRICE_ID,
-                       "status": "pending", "transaction_id": None, "last_event_at": None}
+                       "status": "pending", "transaction_id": None, "subscription_id": None,
+                       "last_event_at": None}
         self.event_ids = set()
         self.grants = 0
         self.subscription_id = None
+        self.subscription = None
         self.status = None
 
     def transaction(self):
@@ -39,9 +45,19 @@ class BillingConnection:
         if "UPDATE paddle_checkout_intents SET status = 'paid'" in sql:
             self.intent["status"] = "paid"
             self.subscription_id = params[1]
+            self.intent["subscription_id"] = params[1]
             self.intent["last_event_at"] = params[2]
+        if "UPDATE paddle_checkout_intents SET status = 'trialing'" in sql:
+            self.intent["status"] = "trialing"
+            self.subscription_id = params[0]
+            self.intent["subscription_id"] = params[0]
         if "UPDATE tenant_entitlements SET status = %s" in sql:
             self.status = params[0]
+        if "INSERT INTO paddle_subscriptions AS s" in sql:
+            self.subscription = {"tenant_id": params[2], "status": params[3],
+                                 "period_start": params[8], "period_end": params[9]}
+        if "INSERT INTO tenant_entitlements" in sql:
+            self.status = params[2]
         return self
 
     def fetchone(self):
@@ -52,9 +68,18 @@ class BillingConnection:
             self.event_ids.add(event_id)
             return {"event_id": event_id}
         if "FROM paddle_checkout_intents" in self.sql:
+            if "JOIN paddle_subscriptions AS s" in self.sql:
+                if self.subscription and self.intent["status"] in {"paid", "trialing"}:
+                    return {**self.subscription, "tenant_id": self.intent["tenant_id"],
+                            "plan_code": self.intent["plan_code"]}
+                return None
             if "WHERE subscription_id" in self.sql:
                 return {**self.intent, "intent_id": self.intent_id} if self.params[0] == self.subscription_id else None
             return self.intent if self.params[0] == self.intent_id else None
+        if "FROM paddle_subscriptions WHERE subscription_id" in self.sql:
+            return self.subscription
+        if "INSERT INTO paddle_subscriptions AS s" in self.sql:
+            return {"tenant_id": "company_one"}
         return None
 
 
@@ -104,21 +129,16 @@ def test_catalog_requires_explicit_sandbox_environment(monkeypatch):
 def test_verified_completed_transaction_activates_once(monkeypatch):
     monkeypatch.setenv("PADDLE_SANDBOX_WEBHOOK_SECRET", "pdl_ntfset_test")
     db = BillingConnection()
-
-    def connection_override():
-        yield db
-
-    app.dependency_overrides[get_connection] = connection_override
+    monkeypatch.setattr(billing_app, "webhook_connection", lambda: nullcontext(db))
     event = {
         "event_id": "evt_" + "a" * 26,
         "event_type": "transaction.completed",
         "occurred_at": datetime.now(timezone.utc).isoformat(),
         "data": {
-            "id": "txn_" + "b" * 26, "status": "completed",
+            "id": "txn_" + "b" * 26, "status": "completed", "customer_id": "ctm_" + "e" * 26,
             "subscription_id": "sub_" + "c" * 26,
             "custom_data": {"intent_id": db.intent_id},
             "items": [{"price": {"id": PRICE_ID}, "quantity": 1}],
-            "billing_period": {"starts_at": "2026-11-01T00:00:00Z", "ends_at": "2026-12-01T00:00:00Z"},
         },
     }
     body = json.dumps(event).encode()
@@ -138,20 +158,89 @@ def test_verified_completed_transaction_activates_once(monkeypatch):
             first = client.post("/v1/paddle/webhook", content=body,
                                 headers={"Paddle-Signature": _signed(body)})
             assert first.status_code == 200, first.text
-            assert first.json()["status"] == "activated"
+            assert first.json()["status"] == "awaiting_subscription"
             second = client.post("/v1/paddle/webhook", content=body,
                                  headers={"Paddle-Signature": _signed(body)})
             assert second.json()["status"] == "duplicate"
-            assert db.grants == 1
+            assert db.grants == 0
             changed = {
-                "event_id": "evt_" + "d" * 26, "event_type": "subscription.updated",
+                "event_id": "evt_" + "d" * 26, "event_type": "subscription.created",
                 "occurred_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat(),
-                "data": {"id": db.subscription_id, "status": "past_due"},
+                "data": {"id": db.subscription_id, "customer_id": "ctm_" + "e" * 26,
+                         "status": "active", "items": [{"price": {"id": PRICE_ID,
+                         "product_id": "pro_" + "f" * 26}}],
+                         "current_billing_period": {"starts_at": "2026-11-01T00:00:00Z",
+                                                    "ends_at": "2026-12-01T00:00:00Z"}},
             }
             changed_body = json.dumps(changed).encode()
             updated = client.post("/v1/paddle/webhook", content=changed_body,
                                   headers={"Paddle-Signature": _signed(changed_body)})
-            assert updated.json()["status"] == "past_due"
-            assert db.status == "past_due"
+            assert updated.json()["status"] == "subscription_synced"
+            assert db.grants == 1
+            assert db.status == "active"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_scheduled_cancel_keeps_access_until_status_changes():
+    assert paid_access_granted("active", "cancel")
+    assert paid_access_granted("trialing", "pause")
+    assert not paid_access_granted("canceled", None)
+    assert not paid_access_granted("paused", None)
+    assert not paid_access_granted("past_due", None)
+
+
+def test_verified_trialing_subscription_grants_access_without_charge(monkeypatch):
+    monkeypatch.setenv("PADDLE_SANDBOX_WEBHOOK_SECRET", "pdl_ntfset_test")
+    db = BillingConnection()
+    monkeypatch.setattr(billing_app, "webhook_connection", lambda: nullcontext(db))
+    event = {
+        "event_id": "evt_" + "t" * 26,
+        "event_type": "subscription.created",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "data": {
+            "id": "sub_" + "s" * 26, "customer_id": "ctm_" + "c" * 26,
+            "status": "trialing", "custom_data": {"intent_id": db.intent_id},
+            "started_at": "2026-11-02T00:00:00Z",
+            "next_billed_at": "2026-11-09T00:00:00Z",
+            "items": [{"price": {"id": PRICE_ID, "product_id": "pro_" + "p" * 26}}],
+        },
+    }
+    body = json.dumps(event).encode()
+    with TestClient(app) as client:
+        response = client.post("/v1/paddle/webhook", content=body,
+                               headers={"Paddle-Signature": _signed(body)})
+    assert response.status_code == 200, response.text
+    assert db.intent["status"] == "trialing"
+    assert db.status == "trialing"
+    assert db.grants == 1
+
+
+def test_portal_session_uses_authenticated_tenant_lookup(monkeypatch):
+    class PortalConnection:
+        def execute(self, sql, params):
+            assert params == ("company_one",)
+            return self
+
+        def fetchall(self):
+            return [{"customer_id": "ctm_server", "subscription_id": "sub_server"}]
+
+    calls = []
+    monkeypatch.setenv("BILLING_INTERNAL_TOKEN", "x" * 32)
+    monkeypatch.setattr(billing_app, "create_portal_session_url",
+                        lambda customer_id, subscription_ids: calls.append((customer_id, subscription_ids))
+                        or "https://customer-portal.paddle.com/example")
+    app.dependency_overrides[billing_app.get_connection] = lambda: PortalConnection()
+    try:
+        with TestClient(app) as client:
+            unauthenticated = client.post("/v1/internal/tenants/company_one/paddle/portal-session",
+                                          json={"customer_id": "ctm_attacker"})
+            assert unauthenticated.status_code == 401
+            authorized = client.post("/v1/internal/tenants/company_one/paddle/portal-session",
+                                     headers={"X-Internal-Token": "x" * 32},
+                                     json={"customer_id": "ctm_attacker"})
+            assert authorized.status_code == 200
+            assert authorized.json()["url"].startswith("https://")
+            assert calls == [("ctm_server", ["sub_server"])]
     finally:
         app.dependency_overrides.clear()
