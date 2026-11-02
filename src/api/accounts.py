@@ -273,7 +273,10 @@ def paddle_portal_session(
         return {"url": create_paddle_portal_session(current_account["tenant_id"])}
     except Exception as exc:
         if getattr(getattr(exc, "response", None), "status_code", None) == 409:
-            raise HTTPException(status_code=409, detail="Paddle subscription is still syncing") from exc
+            raise HTTPException(
+                status_code=409,
+                detail="This company has no Paddle subscription. Complete checkout with this account first.",
+            ) from exc
         logger.warning("Paddle portal unavailable for tenant %s: %s", current_account["tenant_id"], type(exc).__name__)
         raise HTTPException(status_code=503, detail="Paddle customer portal is unavailable") from exc
 

@@ -768,7 +768,9 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
       }
       window.location.assign(url.href);
     } catch (error) {
-      $('paddlePortalStatus').textContent = error.message;
+      $('paddlePortalStatus').textContent = error.status === 409
+        ? 'This company has no Paddle subscription. Choose a plan and complete checkout with this account first.'
+        : error.message;
       setBusy(button, false, 'Open Paddle customer portal');
     }
   }

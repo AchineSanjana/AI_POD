@@ -91,7 +91,10 @@ def create_paddle_portal_session(
         (tenant_id,),
     ).fetchall()
     if not rows:
-        raise HTTPException(status_code=409, detail="Paddle subscription is still syncing")
+        raise HTTPException(
+            status_code=409,
+            detail="This company has no Paddle subscription. Complete checkout with this account first.",
+        )
     customer_id = rows[0]["customer_id"]
     subscription_ids = [row["subscription_id"] for row in rows if row["customer_id"] == customer_id]
     try:
