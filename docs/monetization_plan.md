@@ -108,7 +108,9 @@ In opt-in package mode (`MONETIZATION_KEY_GATING=true`), signup creates the comp
 
 ### 3. Payments and invoices
 
-- [ ] Choose the approved provider, implement hosted checkout and signature-verified idempotent webhooks.
+- [x] Stage PayHere Sandbox recurring checkout, server-side checkout hashes, signed callback verification, idempotent order recording, and paid-entitlement activation behind configuration; local callback tests pass.
+- [ ] Complete a real PayHere Sandbox browser payment and public HTTPS callback test with domain-specific merchant credentials; compare PayHere portal events with the billing ledger.
+- [ ] Obtain an approved live merchant account and payout route; review the sandbox checkout and webhook implementation for production use.
 - [ ] Build immutable invoice records, tax calculations approved by an accountant, and reconciliation.
 - [ ] Add dunning, grace periods, upgrades, downgrades, and refunds with explicit state transitions.
 
@@ -127,9 +129,9 @@ In opt-in package mode (`MONETIZATION_KEY_GATING=true`), signup creates the comp
 
 ## Current architecture and release gate
 
-The engine sends usage to a dedicated queue and reads signed entitlement snapshots from a private billing API. The billing worker and read API own the PostgreSQL ledger; the engine has no database credentials. Usage emission is opt-in through `BILLING_USAGE_QUEUE_URL`; entitlement reads are opt-in through `BILLING_API_URL` and two shared secrets. Without these settings, AI-POD runs as before. This implementation does **not** enforce quotas, calculate charges, or contact payment providers. The billing code is packaged independently under `billing_service/` so it can be deployed or moved to its own repository without importing engine internals.
+The engine sends usage to a dedicated queue and reads signed entitlement snapshots from a private billing API. The billing worker and API own the PostgreSQL ledger; the engine has no billing database credentials. Usage emission is opt-in through `BILLING_USAGE_QUEUE_URL`; entitlement reads are opt-in through `BILLING_API_URL` and two shared secrets. The PayHere Sandbox hosted checkout path is staged behind merchant credentials and package gating. A verified PayHere callback can activate an entitlement and the account owner can then obtain API keys. This implementation does **not** enforce shared quotas, calculate live charges, issue tax invoices, or support production renewals. The billing code remains packaged independently under `billing_service/`.
 
-The current engineering slice has 31 passing focused billing and account tests. Live deployment, reconciliation, shared quota enforcement, approved prices, and a payment provider remain release gates. The owner dashboard intentionally says usage may lag and shows no charges.
+Local focused billing, account, and engine tests pass. A real PayHere Sandbox card and callback test is still pending merchant credentials, a public HTTPS callback, and a deployed billing database. Live deployment, reconciliation, shared quota enforcement, approved prices, and live merchant approval remain release gates. The owner dashboard intentionally says usage may lag and shows no live charges.
 
 The customer portal is served at `/portal` by the same FastAPI origin. It reads real account, onboarding, and usage APIs and does not display simulated payments or activated trials. S3-mode onboarding now stores raw CSVs and per-tenant configuration in S3 and has a mocked S3 end-to-end test; this code still needs deployment and a live AWS smoke test. The built-in training thread recovers interrupted jobs after a single-container restart but is not coordinated across replicas. Production release still requires company verification, reviewed customer terms, operational monitoring, and a merchant account for checkout. See [AWS onboarding deployment](aws_onboarding.md).
 

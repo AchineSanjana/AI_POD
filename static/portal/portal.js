@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { token: null, account: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null };
+  const state = { token: null, account: null, email: null, businesses: [], activeBusiness: null, privateKey: null, usage: null, candidateConfig: null };
   const activeTenant = () => state.activeBusiness?.tenant_id || state.account?.tenant_id;
   const activePublicKey = () => state.activeBusiness?.public_key || null;
   let toastTimer;
@@ -69,6 +69,7 @@
       body: JSON.stringify({ email, password })
     });
     state.token = login.access_token;
+    state.email = email;
     try {
       state.account = await request('/v1/accounts/me');
       await loadBusinesses();
@@ -90,6 +91,11 @@
     showView('overview');
     loadUsage();
     loadTrialAvailability();
+    if (sessionStorage.getItem('aipod-payhere-pending')) {
+      showView('usage');
+      $('checkoutStatus').textContent = 'Returned from PayHere. Checking the server payment notification…';
+      checkPayment();
+    }
   }
 
   async function loadTrialAvailability() {
@@ -189,6 +195,7 @@
   function signOut() {
     state.token = null;
     state.account = null;
+    state.email = null;
     state.businesses = [];
     state.activeBusiness = null;
     state.privateKey = null;
@@ -577,6 +584,65 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
     }
   }
 
+  async function startPayHereCheckout(event) {
+    event.preventDefault();
+    if (!event.currentTarget.reportValidity()) return;
+    const button = $('checkoutSubmit');
+    setBusy(button, true, 'Continue to PayHere sandbox');
+    $('checkoutStatus').textContent = 'Preparing secure checkout…';
+    try {
+      const checkout = await request('/v1/accounts/payhere/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan_code: $('checkoutPlan').value,
+          first_name: $('checkoutFirstName').value.trim(),
+          last_name: $('checkoutLastName').value.trim(),
+          phone: $('checkoutPhone').value.trim(),
+          address: $('checkoutAddress').value.trim(),
+          city: $('checkoutCity').value.trim()
+        })
+      });
+      if (checkout.checkout_url !== 'https://sandbox.payhere.lk/pay/checkout') throw new Error('Invalid checkout destination.');
+      sessionStorage.setItem('aipod-payhere-pending', checkout.order_id);
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = checkout.checkout_url;
+      for (const [name, value] of Object.entries(checkout.fields)) {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        form.append(input);
+      }
+      document.body.append(form);
+      form.submit();
+    } catch (error) {
+      $('checkoutStatus').textContent = error.message;
+      setBusy(button, false, 'Continue to PayHere sandbox');
+    }
+  }
+
+  async function checkPayment() {
+    const button = $('checkPayment');
+    setBusy(button, true, 'Check payment status');
+    try {
+      const result = await request('/v1/accounts/payhere/activate', { method: 'POST' });
+      sessionStorage.removeItem('aipod-payhere-pending');
+      $('checkoutStatus').textContent = `${result.plan_code} package active. ${result.keys_issued ? 'Save your new keys now.' : 'Your existing keys remain valid.'}`;
+      if (result.keys_issued) {
+        state.privateKey = result.private_key;
+        state.account.public_key = result.public_key;
+        showKeyDialog(result.private_key, result.public_key);
+      }
+      await loadBusinesses();
+      loadUsage();
+    } catch (error) {
+      $('checkoutStatus').textContent = error.status === 409
+        ? 'Payment is not confirmed yet. Wait for PayHere’s server notification, then check again.'
+        : error.message;
+    } finally { setBusy(button, false, 'Check payment status'); }
+  }
+
   async function copyValue(kind) {
     const values = {
       tenant: activeTenant(),
@@ -619,6 +685,8 @@ items = get_recommendations("YOUR_CUSTOMER_ID")`;
   $('businessForm').addEventListener('submit', createBusiness);
   $('keyForm').addEventListener('submit', createKey);
   $('activateTrial').addEventListener('click', activateTrial);
+  $('checkoutForm').addEventListener('submit', startPayHereCheckout);
+  $('checkPayment').addEventListener('click', checkPayment);
   $('keyDialogDone').addEventListener('click', closeKeyDialog);
   $('keyDialog').addEventListener('cancel', (event) => event.preventDefault());
   document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));

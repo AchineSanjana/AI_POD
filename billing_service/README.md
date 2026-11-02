@@ -1,5 +1,39 @@
 # AI-POD billing worker: shadow metering
 
+## PayHere sandbox checkout
+
+The customer portal can prepare a **sandbox-only** hosted recurring checkout for
+Starter or Growth. Apply the updated `schema.sql`, then set
+`PAYHERE_SANDBOX_MERCHANT_ID`, `PAYHERE_SANDBOX_MERCHANT_SECRET`,
+`PAYHERE_NOTIFY_URL`, `PAYHERE_RETURN_URL`, and `PAYHERE_CANCEL_URL` on the
+billing API. The callback URL must be public HTTPS and routed to this billing
+API at `/v1/payhere/notify`; PayHere does not call localhost. Register the
+checkout domain in PayHere Sandbox and use the Merchant Secret for that domain.
+Keep the billing API's internal routes private while allowing only the notify
+path publicly. The engine still reaches the billing API privately through
+`BILLING_API_URL`.
+
+The customer enters contact details in the portal. The billing API sets the
+test amount and signs the hosted checkout fields; the browser never receives
+the Merchant Secret. The return page does not activate a subscription. Only a
+matching, signature-verified `AUTHORIZATION_SUCCESS` notification updates the
+entitlement and allows API keys to be issued. Duplicate notifications do not
+double-activate. Sandbox recurring installments arrive about one minute later;
+they are recorded but do not advance the 30-day entitlement. This checkout is
+for integration testing only. Its default LKR 100/200 amounts are test values,
+not published prices or a production billing schedule.
+
+Use PayHere's documented success cards: Visa `4916217501611292`, MasterCard
+`5307732125531191`, or AMEX `346781005510225`; use any valid name, expiry,
+and CVV. PayHere also publishes decline cards. See its
+[sandbox guide](https://support.payhere.lk/sandbox-and-testing) and
+[Recurring API](https://support.payhere.lk/api-%26-mobile-sdk/recurring-api).
+
+**Live release still requires** verified merchant approval, approved prices,
+company verification, shared atomic quotas, invoice/tax decisions, reconciliation,
+and a renewal/dunning policy. Never switch the sandbox URL to live without
+those gates.
+
 ## Package-first API keys (staged)
 
 Apply the updated `schema.sql` to create `trial_grants` and `billing_account_tenants`. The private billing API accepts `POST /v1/internal/tenants/{tenant_id}/trial` with the internal token and `{"package_preference":"starter"}` or `growth`. A unique owner trial grant makes retries idempotent: the first 14-day UTC clock and package preference are retained. The signed entitlement response includes the grant ID and exact `trial_expires_at` timestamp. Business tenants are linked through `POST /v1/internal/tenants/{tenant_id}/billing-account` and share the owner's package and pooled usage; they cannot start a separate trial.

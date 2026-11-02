@@ -62,3 +62,27 @@ CREATE TABLE IF NOT EXISTS trial_grants (
     expires_at TIMESTAMPTZ NOT NULL,
     CONSTRAINT valid_trial_window CHECK (expires_at > started_at)
 );
+
+-- Sandbox checkout intents belong to one owner. No entitlement is granted by
+-- redirect alone; only a verified PayHere server notification can activate it.
+CREATE TABLE IF NOT EXISTS payhere_checkout_orders (
+    order_id VARCHAR(80) PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    plan_code VARCHAR(16) NOT NULL CHECK (plan_code IN ('starter', 'growth')),
+    amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+    currency VARCHAR(3) NOT NULL DEFAULT 'LKR',
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    subscription_id VARCHAR(128),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_payhere_checkout_tenant ON payhere_checkout_orders (tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS payhere_notifications (
+    event_key CHAR(64) PRIMARY KEY,
+    order_id VARCHAR(80) NOT NULL REFERENCES payhere_checkout_orders(order_id),
+    payment_id VARCHAR(128),
+    message_type VARCHAR(64),
+    status_code VARCHAR(8) NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

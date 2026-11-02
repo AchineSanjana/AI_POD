@@ -36,7 +36,7 @@ from src.accounts.service import (
 from src.accounts.session import get_current_account
 from src.accounts.storage import get_account_by_id
 from src.monetization.access import personalization_allowed
-from src.monetization.entitlements import get_entitlement, activate_trial_entitlement
+from src.monetization.entitlements import get_entitlement, activate_trial_entitlement, create_payhere_checkout
 from src.utils.key_manager import get_tenant_public_key, issue_tenant_keys, issue_business_key, list_business_keys, revoke_business_key
 from src.api.rate_limiter import check_ip_rate_limit
 
@@ -254,6 +254,54 @@ class AccountKeysRegenerateResponse(BaseModel):
 
 class TrialActivationRequest(BaseModel):
     package_preference: str = Field(..., description="starter or growth evaluation preference")
+
+
+class PayHereCheckoutRequest(BaseModel):
+    plan_code: str
+    first_name: str = Field(..., min_length=1, max_length=80)
+    last_name: str = Field(..., min_length=1, max_length=80)
+    phone: str = Field(..., min_length=7, max_length=20)
+    address: str = Field(..., min_length=1, max_length=160)
+    city: str = Field(..., min_length=1, max_length=80)
+
+
+@router.post("/payhere/checkout", summary="Prepare PayHere sandbox hosted checkout",
+             dependencies=[Depends(check_ip_rate_limit(scope="payhere_checkout", limit=10))])
+def payhere_checkout(
+    payload: PayHereCheckoutRequest,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    if not package_key_gating_enabled():
+        raise HTTPException(status_code=503, detail="Package access is not configured")
+    if payload.plan_code not in {"starter", "growth"}:
+        raise HTTPException(status_code=400, detail="Choose starter or growth")
+    try:
+        return create_payhere_checkout(current_account["tenant_id"], {
+            **payload.model_dump(), "email": current_account["email"], "country": "Sri Lanka",
+        })
+    except Exception as exc:
+        logger.warning("PayHere checkout unavailable for tenant %s: %s", current_account["tenant_id"], exc)
+        raise HTTPException(status_code=503, detail="PayHere sandbox checkout is unavailable") from exc
+
+
+@router.post("/payhere/activate", summary="Issue keys after verified paid entitlement",
+             dependencies=[Depends(check_ip_rate_limit(scope="payhere_activate", limit=20))])
+def activate_paid_package(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    tenant_id = current_account["tenant_id"]
+    snapshot = get_entitlement(tenant_id, refresh=True)
+    if not snapshot or snapshot.get("stale") or snapshot.get("status") != "active" or snapshot.get("plan_code") not in {"starter", "growth"}:
+        raise HTTPException(status_code=409, detail="Verified payment has not arrived yet")
+    if get_tenant_public_key(tenant_id):
+        return {"status": "active", "plan_code": snapshot["plan_code"], "keys_issued": False}
+    try:
+        keys = issue_tenant_keys(tenant_id)
+    except Exception as exc:
+        logger.warning("Could not issue paid package keys for tenant %s: %s", tenant_id, exc)
+        raise HTTPException(status_code=503, detail="API keys are not available yet") from exc
+    return {"status": "active", "plan_code": snapshot["plan_code"], "keys_issued": True,
+            "private_key": keys["sk"], "public_key": keys["pk"]}
 
 
 @router.get("/trial/availability", summary="Check whether trial activation is configured")

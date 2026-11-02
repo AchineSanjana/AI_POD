@@ -1,7 +1,7 @@
-"""Private, read-only billing usage and entitlement API.
+"""Billing entitlements and PayHere sandbox checkout API.
 
-Only an internal service token can query this API. It has no public payment
-endpoints and never authorizes a charge or hard quota decision.
+Internal routes require a service token. The only public payment route accepts
+PayHere's signed server notifications. Sandbox checkout never charges a real card.
 """
 
 from __future__ import annotations
@@ -10,12 +10,19 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from billing_service.payhere import (
+    SANDBOX_CHECKOUT_URL, SANDBOX_PLANS, checkout_hash,
+    merchant_settings, plan_amount, valid_notification,
+)
 
 app = FastAPI(title="AI-POD Billing Read API", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -33,6 +40,17 @@ class TrialSelection(BaseModel):
 
 class BusinessLink(BaseModel):
     billing_account_id: str
+
+
+class SandboxCheckoutRequest(BaseModel):
+    plan_code: str
+    email: str
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(min_length=1, max_length=80)
+    phone: str = Field(min_length=7, max_length=20)
+    address: str = Field(min_length=1, max_length=160)
+    city: str = Field(min_length=1, max_length=80)
+    country: str = "Sri Lanka"
 
 
 def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
@@ -215,3 +233,150 @@ def activate_trial(
             )
     snapshot = get_tenant_snapshot(conn, tenant_id)
     return {"payload": snapshot, "signature": sign_payload(snapshot, secret)}
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/payhere/checkout")
+def create_sandbox_checkout(
+    tenant_id: str,
+    details: SandboxCheckoutRequest,
+    _: None = Depends(require_internal_token),
+    conn: Any = Depends(get_connection),
+) -> dict[str, Any]:
+    """Create a server-priced PayHere recurring checkout intent."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    if details.plan_code not in SANDBOX_PLANS:
+        raise HTTPException(status_code=400, detail="Choose starter or growth")
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", details.email):
+        raise HTTPException(status_code=400, detail="Valid email required")
+    if not re.fullmatch(r"[+0-9 ()-]{7,20}", details.phone):
+        raise HTTPException(status_code=400, detail="Valid phone required")
+    try:
+        merchant_id, secret, notify_url, return_url, cancel_url = merchant_settings()
+        amount = plan_amount(details.plan_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    linked = conn.execute(
+        "SELECT billing_account_id FROM billing_account_tenants WHERE tenant_id = %s", (tenant_id,),
+    ).fetchone()
+    if linked:
+        raise HTTPException(status_code=409, detail="Checkout belongs to the company account")
+    existing = conn.execute(
+        "SELECT status FROM tenant_entitlements WHERE tenant_id = %s", (tenant_id,),
+    ).fetchone()
+    if existing and existing["status"] == "active":
+        raise HTTPException(status_code=409, detail="An active package already exists")
+    order_id = "ph_" + uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO payhere_checkout_orders (order_id, tenant_id, plan_code, amount, currency) "
+        "VALUES (%s, %s, %s, %s, 'LKR')",
+        (order_id, tenant_id, details.plan_code, amount),
+    )
+    fields = {
+        "merchant_id": merchant_id,
+        "return_url": return_url,
+        "cancel_url": cancel_url,
+        "notify_url": notify_url,
+        "order_id": order_id,
+        "items": f"AI-POD {details.plan_code.title()} sandbox subscription",
+        "currency": "LKR",
+        "amount": amount,
+        "recurrence": "1 Month",
+        "duration": "Forever",
+        "first_name": details.first_name,
+        "last_name": details.last_name,
+        "email": details.email,
+        "phone": details.phone,
+        "address": details.address,
+        "city": details.city,
+        "country": details.country,
+        "hash": checkout_hash(merchant_id, order_id, amount, "LKR", secret),
+    }
+    return {"checkout_url": SANDBOX_CHECKOUT_URL, "fields": fields, "order_id": order_id}
+
+
+@app.post("/v1/payhere/notify", include_in_schema=False)
+async def payhere_notification(request: Request, conn: Any = Depends(get_connection)) -> dict[str, str]:
+    """Only a verified, matching, first authorization activates a package."""
+    body = await request.body()
+    if len(body) > 16_384:
+        raise HTTPException(status_code=413, detail="Notification too large")
+    if "application/x-www-form-urlencoded" not in request.headers.get("content-type", ""):
+        raise HTTPException(status_code=415, detail="Expected form notification")
+    parsed = parse_qs(body.decode("utf-8"), keep_blank_values=True)
+    fields = {key: values[0] for key, values in parsed.items() if values}
+    try:
+        merchant_id, secret, *_ = merchant_settings()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="PayHere is not configured") from exc
+    if not valid_notification(fields, merchant_id, secret):
+        raise HTTPException(status_code=401, detail="Invalid payment notification")
+    with conn.transaction():
+        order = conn.execute(
+            "SELECT tenant_id, plan_code, amount, currency, status, subscription_id "
+            "FROM payhere_checkout_orders WHERE order_id = %s FOR UPDATE",
+            (fields["order_id"],),
+        ).fetchone()
+        if not order:
+            raise HTTPException(status_code=404, detail="Checkout order not found")
+        if (fields["payhere_amount"] != f"{order['amount']:.2f}"
+                or fields["payhere_currency"] != order["currency"]):
+            raise HTTPException(status_code=409, detail="Payment amount or currency mismatch")
+        message_type = fields.get("message_type", "")
+        payment_id = fields.get("payment_id", "")
+        subscription_id = fields.get("subscription_id", "")
+        event_key = hashlib.sha256(
+            "|".join((fields["order_id"], payment_id, message_type,
+                      fields["status_code"])).encode("utf-8")
+        ).hexdigest()
+        inserted = conn.execute(
+            "INSERT INTO payhere_notifications (event_key, order_id, payment_id, message_type, status_code) "
+            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (event_key) DO NOTHING RETURNING event_key",
+            (event_key, fields["order_id"], payment_id, message_type, fields["status_code"]),
+        ).fetchone()
+        if not inserted:
+            return {"status": "duplicate"}
+        if fields["status_code"] == "2" and message_type == "AUTHORIZATION_SUCCESS":
+            if not payment_id or not subscription_id:
+                raise HTTPException(status_code=409, detail="Missing PayHere payment identifiers")
+            if order["status"] == "paid":
+                return {"status": "already_paid"}
+            _, _, included_personalized, included_events, rpm = SANDBOX_PLANS[order["plan_code"]]
+            today = datetime.now(timezone.utc).date()
+            conn.execute(
+                "INSERT INTO tenant_entitlements (tenant_id, plan_code, status, period_start, period_end, "
+                "included_personalized, included_events, rate_limit_rpm, allow_overage) "
+                "VALUES (%s, %s, 'active', %s, %s, %s, %s, %s, FALSE) "
+                "ON CONFLICT (tenant_id) DO UPDATE SET plan_code = EXCLUDED.plan_code, "
+                "status = 'active', period_start = EXCLUDED.period_start, "
+                "period_end = EXCLUDED.period_end, included_personalized = EXCLUDED.included_personalized, "
+                "included_events = EXCLUDED.included_events, rate_limit_rpm = EXCLUDED.rate_limit_rpm, "
+                "revision = tenant_entitlements.revision + 1, updated_at = NOW()",
+                (order["tenant_id"], order["plan_code"], today, today + timedelta(days=30),
+                 included_personalized, included_events, rpm),
+            )
+            conn.execute(
+                "UPDATE payhere_checkout_orders SET status = 'paid', subscription_id = %s, "
+                "updated_at = NOW() WHERE order_id = %s",
+                (subscription_id, fields["order_id"]),
+            )
+            return {"status": "activated"}
+        if fields["status_code"] == "-3" and order["status"] == "paid":
+            conn.execute(
+                "UPDATE tenant_entitlements SET status = 'suspended', revision = revision + 1, "
+                "updated_at = NOW() WHERE tenant_id = %s",
+                (order["tenant_id"],),
+            )
+            conn.execute(
+                "UPDATE payhere_checkout_orders SET status = 'chargeback', updated_at = NOW() "
+                "WHERE order_id = %s", (fields["order_id"],),
+            )
+            return {"status": "suspended"}
+        if fields["status_code"] in {"-1", "-2", "-3"} and order["status"] == "pending":
+            conn.execute(
+                "UPDATE payhere_checkout_orders SET status = 'failed', updated_at = NOW() WHERE order_id = %s",
+                (fields["order_id"],),
+            )
+        # Sandbox sends an accelerated recurring installment. Record it without
+        # advancing a real billing period or creating a second paid grant.
+        return {"status": "recorded"}

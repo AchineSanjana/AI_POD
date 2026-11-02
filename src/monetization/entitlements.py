@@ -55,6 +55,27 @@ def activate_trial_entitlement(tenant_id: str, package_preference: str) -> dict[
     return payload
 
 
+def create_payhere_checkout(tenant_id: str, details: dict[str, str]) -> dict[str, Any]:
+    """Ask the private billing service for a server-priced sandbox checkout."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise ValueError("Invalid tenant ID")
+    base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
+    token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
+    if not base_url or len(token) < 32:
+        raise RuntimeError("Billing service is not configured")
+    response = requests.post(
+        f"{base_url}/v1/internal/tenants/{tenant_id}/payhere/checkout",
+        headers={"X-Internal-Token": token}, json=details, timeout=5.0,
+    )
+    response.raise_for_status()
+    document = response.json()
+    if (document.get("checkout_url") != "https://sandbox.payhere.lk/pay/checkout"
+            or not isinstance(document.get("fields"), dict)
+            or document["fields"].get("order_id") != document.get("order_id")):
+        raise ValueError("Invalid PayHere checkout response")
+    return document
+
+
 def link_business_entitlement(owner_id: str, tenant_id: str) -> None:
     """Require a registered owner package before adding a business tenant."""
     for value in (owner_id, tenant_id):
@@ -98,7 +119,7 @@ def _verified_payload(document: dict[str, Any], tenant_id: str, secret: str) -> 
     return payload
 
 
-def get_entitlement(tenant_id: str) -> dict[str, Any] | None:
+def get_entitlement(tenant_id: str, *, refresh: bool = False) -> dict[str, Any] | None:
     """Return a verified snapshot, or a bounded last-known copy on outage."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         return None
@@ -110,7 +131,7 @@ def get_entitlement(tenant_id: str) -> dict[str, Any] | None:
     now = time.monotonic()
     with _CACHE_LOCK:
         cached = _CACHE.get(tenant_id)
-    if cached and cached[0] > now:
+    if cached and cached[0] > now and not refresh:
         return cached[1]
     try:
         response = requests.get(
