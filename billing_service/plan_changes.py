@@ -72,9 +72,10 @@ def _operation(price_id: str, mode: SubscriptionProrationBillingMode, preview: b
 
 
 def _money(minor: str, currency: str) -> str:
-    places = 0 if currency in ZERO_DECIMAL_CURRENCIES else 2
+    code = str(currency)
+    places = 0 if code in ZERO_DECIMAL_CURRENCIES else 2
     amount = Decimal(minor) / (Decimal(10) ** places)
-    return f"{currency} {amount:,.{places}f}"
+    return f"{code} {amount:,.{places}f}"
 
 
 def preview_change(subscription_id: str, price_id: str,
@@ -83,8 +84,8 @@ def preview_change(subscription_id: str, price_id: str,
     immediate = result.immediate_transaction
     next_tx = result.next_transaction
     return {
-        "charge_now": _money(immediate.details.totals.grand_total, immediate.currency_code) if immediate else None,
-        "next_payment": _money(next_tx.details.totals.grand_total, next_tx.currency_code) if next_tx else None,
+        "charge_now": _money(immediate.details.totals.grand_total, result.currency_code) if immediate else None,
+        "next_payment": _money(next_tx.details.totals.grand_total, result.currency_code) if next_tx else None,
     }
 
 

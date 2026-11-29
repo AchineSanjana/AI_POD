@@ -1,14 +1,17 @@
 """Owner-bound Paddle tier changes and deferred downgrade provisioning."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 import billing_service.app as billing_app
 from billing_service import fulfillment
+from billing_service import plan_changes
 from billing_service.plan_changes import billing_mode, change_kind
 from paddle_billing.Entities.Subscriptions.SubscriptionProrationBillingMode import SubscriptionProrationBillingMode
+from paddle_billing.Entities.Shared.CurrencyCode import CurrencyCode
 
 
 class PlanConnection:
@@ -53,6 +56,21 @@ def test_plan_rules_match_access_and_billing_expectations():
     assert billing_mode("downgrade", "active") == SubscriptionProrationBillingMode.DoNotBill
     with pytest.raises(ValueError):
         change_kind("starter", "starter")
+
+
+def test_preview_uses_subscription_currency_for_next_transaction(monkeypatch):
+    preview = SimpleNamespace(
+        currency_code=CurrencyCode.USD, immediate_transaction=None,
+        next_transaction=SimpleNamespace(
+            details=SimpleNamespace(totals=SimpleNamespace(grand_total="1000")),
+        ),
+    )
+    client = SimpleNamespace(subscriptions=SimpleNamespace(preview_update=lambda *_: preview))
+    monkeypatch.setattr(plan_changes, "_client", lambda: client)
+    result = plan_changes.preview_change(
+        "sub_owned", "pri_target", SubscriptionProrationBillingMode.DoNotBill,
+    )
+    assert result == {"charge_now": None, "next_payment": "USD 10.00"}
 
 
 def test_advanced_downgrade_is_guarded_before_paddle_update(monkeypatch):
