@@ -5,7 +5,6 @@ import { useAuth } from '../../context/AuthContext';
 import {
   createBillingPortalSession,
   getBillingCatalog,
-  getBillingStatus,
   prepareBillingCheckout,
 } from '../../api/client';
 import './Plans.css';
@@ -49,7 +48,7 @@ const LOCAL_PREVIEW_TIERS = [
 ];
 
 export default function Plans() {
-  const { user } = useAuth();
+  const { user, refreshPlan } = useAuth();
   const [catalog, setCatalog] = useState(null);
   const [paddle, setPaddle] = useState(null);
   const [prices, setPrices] = useState({});
@@ -61,11 +60,11 @@ export default function Plans() {
 
   const refreshStatus = useCallback(async () => {
     try {
-      setSubscription(await getBillingStatus());
+      setSubscription(await refreshPlan());
     } catch (error) {
       setMessage(error.message || 'Could not check your subscription.');
     }
-  }, []);
+  }, [refreshPlan]);
 
   useEffect(() => {
     let active = true;
@@ -85,7 +84,7 @@ export default function Plans() {
       try {
         const [nextCatalog, nextStatus] = await Promise.all([
           getBillingCatalog(),
-          getBillingStatus(),
+          refreshPlan(),
         ]);
         if (nextCatalog.environment !== 'sandbox' ||
             !nextCatalog.client_token?.startsWith('test_') ||
@@ -137,7 +136,7 @@ export default function Plans() {
       active = false;
       if (checkoutEventSink === handleEvent) checkoutEventSink = () => {};
     };
-  }, []);
+  }, [refreshPlan]);
 
   async function subscribe(tier) {
     const priceId = tier.priceId[interval];

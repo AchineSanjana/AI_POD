@@ -244,6 +244,9 @@ p  { color: var(--text-secondary); line-height: 1.75; }
   overflow: hidden;
   min-width: 0;
 }
+@media (max-width: 900px) {
+  .onboarding-steps-full { display: none; }
+}
 .text-center { text-align: center; }
 .w-full { width: 100%; }
 .section { padding: 96px 0; }

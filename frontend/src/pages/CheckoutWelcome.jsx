@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Clock3 } from 'lucide-react';
 import { getBillingStatus } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import AccountPlanIdentity from '../components/AccountPlanIdentity';
 
 export default function CheckoutWelcome() {
+  const { refreshPlan } = useAuth();
   const [plan, setPlan] = useState(null);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState('');
@@ -17,6 +20,7 @@ export default function CheckoutWelcome() {
         const result = await getBillingStatus();
         if (cancelled) return;
         if (['active', 'trialing'].includes(result.status) && !result.stale) {
+          refreshPlan().catch(() => {});
           setPlan(result);
           setChecking(false);
           return;
@@ -30,9 +34,10 @@ export default function CheckoutWelcome() {
     }
     check();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, []);
+  }, [refreshPlan]);
 
   return <main style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24 }}>
+    <div style={{ position:'fixed', top:20, right:24 }}><AccountPlanIdentity /></div>
     <section className="card" style={{ width:'min(100%, 540px)', padding:36, textAlign:'center' }}>
       {plan ? <CheckCircle2 size={42} color="#34d399" style={{ margin:'0 auto 18px' }}/>
         : <Clock3 size={42} color="#818cf8" style={{ margin:'0 auto 18px' }}/>} 

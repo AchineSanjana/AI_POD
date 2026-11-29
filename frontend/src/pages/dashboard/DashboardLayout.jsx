@@ -1,6 +1,7 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import UnverifiedBanner from '../../components/UnverifiedBanner';
+import AccountPlanIdentity from '../../components/AccountPlanIdentity';
 import {
   LayoutDashboard, Key, Brain, BarChart3,
   Settings, ExternalLink, LogOut, Zap, Menu, Sparkles, Package, CreditCard,
@@ -37,8 +38,7 @@ function Sidebar({ user, onLogout }) {
         </NavLink>
         {user && (
           <div style={{ marginTop:16 }}>
-            <div style={{ fontSize:13, fontWeight:600, color:'var(--text-primary)' }}>{user.company_name}</div>
-            <div style={{ fontSize:11, color:'var(--text-muted)', fontFamily:'monospace', marginTop:2 }}>{user.tenant_id}</div>
+            <AccountPlanIdentity showTenant />
           </div>
         )}
       </div>
@@ -122,6 +122,7 @@ export default function DashboardLayout() {
         <div style={{ display:'none', alignItems:'center', gap:12, padding:'12px 16px', borderBottom:'1px solid var(--border)', background:'var(--bg-surface)' }} className="mobile-topbar">
           <button onClick={() => setSideOpen(true)} style={{ color:'var(--text-primary)' }}><Menu size={22}/></button>
           <span style={{ fontFamily:'Outfit',fontWeight:700 }}>AI_POD</span>
+          <AccountPlanIdentity className="mobile-account-plan" />
         </div>
         <div className="dashboard-content-area">
           <UnverifiedBanner />
@@ -133,6 +134,7 @@ export default function DashboardLayout() {
         @media (max-width: 768px) {
           .desktop-sidebar { display: none !important; }
           .mobile-topbar   { display: flex !important; }
+          .mobile-account-plan { margin-left:auto; max-width:45%; align-items:flex-end; }
         }
       `}</style>
     </div>
