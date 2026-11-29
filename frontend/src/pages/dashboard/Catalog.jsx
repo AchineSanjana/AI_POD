@@ -514,7 +514,13 @@ export default function Catalog() {
                         {p.brand || '—'}
                       </td>
                       <td style={{ padding: '12px 14px', fontWeight: 500 }}>
-                        {p.price != null && !isNaN(p.price) ? `$${Number(p.price).toFixed(2)}` : '—'}
+                        {p.offer ? (
+                          <div>
+                            <span style={{ color: '#10b981' }}>${Number(p.offer.offer_price).toFixed(2)}</span>{' '}
+                            <span style={{ textDecoration: 'line-through', color: 'var(--text-muted)', fontSize: 12 }}>${Number(p.offer.regular_price).toFixed(2)}</span>
+                            <div className="badge badge-green" style={{ marginTop: 4 }}>{p.offer.label}</div>
+                          </div>
+                        ) : (p.price != null && !isNaN(p.price) ? `$${Number(p.price).toFixed(2)}` : '—')}
                       </td>
                       <td style={{ padding: '12px 14px' }}>
                         {inStock ? (
@@ -1057,6 +1063,10 @@ function ProductDrawer({ product, onClose, onSaved, onPermanentDeleteRequest, on
   const [category, setCategory] = useState(product?.category || '');
   const [brand, setBrand] = useState(product?.brand || '');
   const [price, setPrice] = useState(product?.price != null ? String(product.price) : '');
+  const [offerPrice, setOfferPrice] = useState(product?.offer_price != null ? String(product.offer_price) : '');
+  const [offerLabel, setOfferLabel] = useState(product?.offer_label || '');
+  const [offerStart, setOfferStart] = useState(product?.offer_start_at || '');
+  const [offerEnd, setOfferEnd] = useState(product?.offer_end_at || '');
   const [inStock, setInStock] = useState(product ? Number(product.in_stock) !== 0 : true);
   const [description, setDescription] = useState(product?.description || '');
   const [imageUrl, setImageUrl] = useState(product?.image_url || '');
@@ -1082,6 +1092,22 @@ function ProductDrawer({ product, onClose, onSaved, onPermanentDeleteRequest, on
         errs.price = 'Price must be a valid number greater than or equal to 0';
       }
     }
+    if (offerPrice.trim()) {
+      const regular = Number(price);
+      const discounted = Number(offerPrice);
+      if (!price.trim() || !Number.isFinite(discounted) || discounted < 0 || discounted >= regular) {
+        errs.offer_price = 'Offer price must be lower than the regular price';
+      }
+    }
+    if (offerLabel.trim().length > 80) errs.offer_label = 'Use 80 characters or fewer';
+    for (const [field, value] of [['offer_start_at', offerStart], ['offer_end_at', offerEnd]]) {
+      if (value.trim() && (!Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d{2}:?\d{2})$/i.test(value.trim()))) {
+        errs[field] = 'Use an ISO 8601 timestamp with timezone, such as 2026-12-01T00:00:00Z';
+      }
+    }
+    if (offerStart.trim() && offerEnd.trim() && Date.parse(offerEnd) <= Date.parse(offerStart)) {
+      errs.offer_end_at = 'End time must be after start time';
+    }
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -1093,8 +1119,15 @@ function ProductDrawer({ product, onClose, onSaved, onPermanentDeleteRequest, on
     setErrors({});
 
     try {
+      const offerFields = {
+        offer_price: offerPrice.trim() ? Number(offerPrice) : null,
+        offer_label: offerPrice.trim() ? (offerLabel.trim() || null) : null,
+        offer_start_at: offerPrice.trim() ? (offerStart.trim() || null) : null,
+        offer_end_at: offerPrice.trim() ? (offerEnd.trim() || null) : null,
+      };
       if (isEditing) {
         const updatePayload = {
+          ...offerFields,
           product_name: name.trim(),
           category: category.trim(),
           brand: brand.trim() || null,
@@ -1107,6 +1140,7 @@ function ProductDrawer({ product, onClose, onSaved, onPermanentDeleteRequest, on
         await patchCatalogProduct(product.product_id, updatePayload);
       } else {
         const createPayload = {
+          ...offerFields,
           product_id: productId.trim(),
           product_name: name.trim(),
           category: category.trim(),
@@ -1238,6 +1272,32 @@ function ProductDrawer({ product, onClose, onSaved, onPermanentDeleteRequest, on
           </div>
 
           {/* Stock Toggle */}
+          <div style={{ padding: '14px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface)' }}>
+            <h4 style={{ margin: '0 0 4px' }}>Promotion (optional)</h4>
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 14px' }}>Shown only while active. Leave offer price empty to remove a promotion.</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+              <div className="form-group">
+                <label className="form-label">Offer price</label>
+                <input type="number" min="0" step="0.01" value={offerPrice} onChange={e => setOfferPrice(e.target.value)} placeholder="Lower than regular price" />
+                {errors.offer_price && <div className="form-error">{errors.offer_price}</div>}
+              </div>
+              <div className="form-group">
+                <label className="form-label">Offer label</label>
+                <input type="text" maxLength={80} value={offerLabel} onChange={e => setOfferLabel(e.target.value)} placeholder="Special offer" />
+                {errors.offer_label && <div className="form-error">{errors.offer_label}</div>}
+              </div>
+              <div className="form-group">
+                <label className="form-label">Starts at (ISO 8601)</label>
+                <input type="text" value={offerStart} onChange={e => setOfferStart(e.target.value)} placeholder="2026-12-01T00:00:00Z" />
+                {errors.offer_start_at && <div className="form-error">{errors.offer_start_at}</div>}
+              </div>
+              <div className="form-group">
+                <label className="form-label">Ends at (ISO 8601)</label>
+                <input type="text" value={offerEnd} onChange={e => setOfferEnd(e.target.value)} placeholder="2026-12-31T23:59:59Z" />
+                {errors.offer_end_at && <div className="form-error">{errors.offer_end_at}</div>}
+              </div>
+            </div>
+          </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', background: 'var(--bg-input)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
             <input
               type="checkbox"

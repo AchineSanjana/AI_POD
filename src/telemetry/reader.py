@@ -132,6 +132,7 @@ def get_tenant_telemetry(
     fallback_count = 0
     product_rec_counter: Counter[str] = Counter()
     similar_requests = 0
+    offer_requests = 0
     similar_source_counter: Counter[str] = Counter()
     daily_events: dict[str, Counter[str]] = {ds: Counter() for ds in date_strs}
 
@@ -144,13 +145,18 @@ def get_tenant_telemetry(
     recommendation_add_to_carts = 0
     recommendation_purchases = 0
     recommendation_clicked_rec_ids: set[str] = set()
+    offer_clicked_rec_ids: set[str] = set()
+    offer_clicks = 0
+    offer_add_to_carts = 0
+    offer_purchases = 0
 
     files_read = 0
 
     def _process_record(rec: dict[str, Any], non_local_today_str: str) -> None:
-        nonlocal total_recommendations, requests_today, fallback_count, similar_requests
+        nonlocal total_recommendations, requests_today, fallback_count, similar_requests, offer_requests
         nonlocal similar_clicks, similar_add_to_carts, similar_purchases
         nonlocal recommendation_clicks, recommendation_add_to_carts, recommendation_purchases
+        nonlocal offer_clicks, offer_add_to_carts, offer_purchases
 
         r_type = rec.get("type")
 
@@ -164,6 +170,8 @@ def get_tenant_telemetry(
                 src_pid = rec.get("target_product_id") or rec.get("customer_id")
                 if src_pid:
                     similar_source_counter[str(src_pid)] += 1
+            elif r_kind == "offer":
+                offer_requests += 1
             else:
                 total_recommendations += 1
                 rec_date = rec.get("ts", "")[:10]
@@ -205,6 +213,15 @@ def get_tenant_telemetry(
                     recommendation_add_to_carts += 1
                 elif ev_type == "purchase":
                     recommendation_purchases += 1
+            elif ev_source == "offer":
+                if ev_type == "click":
+                    offer_clicks += 1
+                    if ev_rec_id:
+                        offer_clicked_rec_ids.add(str(ev_rec_id))
+                elif ev_type == "add_to_cart":
+                    offer_add_to_carts += 1
+                elif ev_type == "purchase":
+                    offer_purchases += 1
 
     # 1. Read persisted part files from storage
     for ds in date_strs:
@@ -293,6 +310,10 @@ def get_tenant_telemetry(
         if total_recommendations > 0
         else None
     )
+    offer_ctr = (
+        round(min(1.0, len(offer_clicked_rec_ids) / offer_requests), 4)
+        if offer_requests > 0 else None
+    )
 
     result = {
         "days": days,
@@ -314,6 +335,11 @@ def get_tenant_telemetry(
         "recommendation_add_to_carts": recommendation_add_to_carts,
         "recommendation_purchases": recommendation_purchases,
         "recommendation_ctr": recommendation_ctr,
+        "offer_requests": offer_requests,
+        "offer_clicks": offer_clicks,
+        "offer_add_to_carts": offer_add_to_carts,
+        "offer_purchases": offer_purchases,
+        "offer_ctr": offer_ctr,
     }
 
     if use_cache:

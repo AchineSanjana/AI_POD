@@ -36,8 +36,8 @@
     function formatPrice(val, curr, loc) {
       if (val === null || val === undefined || isNaN(Number(val))) return '';
       var n = Number(val);
-      try { return new Intl.NumberFormat(loc || scriptLoc, { style: 'currency', currency: curr || scriptCurr, maximumFractionDigits: 0 }).format(n); }
-      catch(e) { return (curr || scriptCurr) + ' ' + Math.round(n); }
+      try { return new Intl.NumberFormat(loc || scriptLoc, { style: 'currency', currency: curr || scriptCurr }).format(n); }
+      catch(e) { return (curr || scriptCurr) + ' ' + n.toFixed(2); }
     }
     function renderPriceDiff(d) {
       if (d === null || d === undefined) return '';
@@ -103,6 +103,8 @@
         '.aipod-product-card,.aipod-sim-card{border:1px solid #e2e8f0;border-radius:10px;padding:12px;background:#fff;display:flex;flex-direction:column;cursor:pointer}' +
         '.aipod-product-card:hover,.aipod-sim-card:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(0,51,153,.08);border-color:#003399}' +
         '.aipod-card-badge{font-size:.68rem;font-weight:700;color:#003399;background:rgba(0,51,153,.1);padding:2px 6px;border-radius:4px;margin-bottom:6px;align-self:flex-start}' +
+        '.aipod-offer-badge{font-size:.7rem;font-weight:700;color:#8a3400;background:#fff0db;padding:3px 7px;border-radius:5px;align-self:flex-start;margin-bottom:6px}' +
+        '.aipod-offer-price{font-weight:700;color:#b53b00}.aipod-regular-price{text-decoration:line-through;opacity:.6;font-size:.78rem;margin-left:6px}' +
         '.aipod-card-name,.aipod-sim-name{font-size:.9rem;font-weight:600;line-height:1.3;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}' +
         '.aipod-card-cat{font-size:.75rem;opacity:.7;margin-bottom:8px}' +
         '.aipod-card-id{font-size:.68rem;opacity:.5;font-family:monospace;margin-top:auto}' +
@@ -209,6 +211,20 @@
           .then(function(json) {
             var list = (json && Array.isArray(json.recommendations)) ? json.recommendations : [];
             list.fallback = Boolean(json && json.fallback);
+            list.kind = 'recommendation';
+            list.rec_id = (json && json.rec_id) || null;
+            list.forEach(function(it) { if (it && typeof it === 'object') it.rec_id = list.rec_id; });
+            return list;
+          }).catch(function() { return []; });
+      },
+      getOffers: function(customerId, options) {
+        options = options || {};
+        var target = customerId ? String(customerId).trim() : (AIPod.getCustomerId() || 'guest');
+        return apiFetch('/v1/recommendations/offers?customer_id=' + encodeURIComponent(target) + '&top_n=' + encodeURIComponent(options.topN || options.top_n || 5))
+          .then(function(json) {
+            var list = (json && Array.isArray(json.recommendations)) ? json.recommendations : [];
+            list.fallback = Boolean(json && json.fallback);
+            list.kind = 'offer';
             list.rec_id = (json && json.rec_id) || null;
             list.forEach(function(it) { if (it && typeof it === 'object') it.rec_id = list.rec_id; });
             return list;
@@ -238,8 +254,10 @@
                 var pid = prod.product_id || (typeof prod === 'string' ? prod : '');
                 return '<div class="aipod-product-card" data-sim-idx="' + idx + '">' +
                   '<span class="aipod-card-badge">#' + (prod.rank || idx + 1) + '</span>' +
+                  (prod.offer ? '<span class="aipod-offer-badge">' + escapeHtml(prod.offer.label || 'Special offer') + '</span>' : '') +
                   '<div class="aipod-card-name">' + escapeHtml(prod.product_name || prod.title || prod.name || pid) + '</div>' +
                   (prod.category ? '<div class="aipod-card-cat">' + escapeHtml(prod.category) + '</div>' : '') +
+                  (prod.offer ? '<div><span class="aipod-offer-price">' + escapeHtml(formatPrice(prod.offer.offer_price)) + '</span><span class="aipod-regular-price">' + escapeHtml(formatPrice(prod.offer.regular_price)) + '</span></div>' : '') +
                   '<div class="aipod-card-id">ID: ' + escapeHtml(pid) + '</div>' +
                 '</div>';
               }).join('');
@@ -250,7 +268,7 @@
                 if (!prod) return;
                 var pid = prod.product_id || (typeof prod === 'string' ? prod : '');
                 if (options.trackClicks !== false) {
-                  AIPod.track('click', pid, { source: 'recommendation', rec_id: prod.rec_id || (items ? items.rec_id : null), keepalive: true });
+                  AIPod.track('click', pid, { source: options.source || (items && items.kind === 'offer' ? 'offer' : 'recommendation'), rec_id: prod.rec_id || (items ? items.rec_id : null), keepalive: true });
                 }
                 if (typeof options.onProductClick === 'function') options.onProductClick(prod, e);
               });

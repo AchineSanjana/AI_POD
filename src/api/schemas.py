@@ -19,6 +19,8 @@ class RecommendationItem(BaseModel):
     category: str | None = Field(None, description="Product category or tier if available")
     price: float | None = Field(None, description="Product price if available")
     image_url: str | None = Field(None, description="Product image URL if available")
+    product_url: str | None = Field(None, description="Storefront product page URL if available")
+    offer: dict[str, Any] | None = Field(None, description="Currently active product offer, if any")
 
 
 class RecommendationsResponse(BaseModel):
@@ -368,6 +370,11 @@ class DashboardAnalyticsResponse(BaseModel):
     recommendation_add_to_carts: int = Field(0, description="Total add_to_cart events from recommendations")
     recommendation_purchases: int = Field(0, description="Total purchase events from recommendations")
     recommendation_ctr: float | None = Field(None, description="Click-through rate on recommendations")
+    offer_requests: int = Field(0, description="Personalized offer responses served")
+    offer_clicks: int = Field(0, description="Clicks attributed to offers")
+    offer_add_to_carts: int = Field(0, description="Cart events attributed to offers")
+    offer_purchases: int = Field(0, description="Purchases attributed to offers")
+    offer_ctr: float | None = Field(None, description="Click-through rate for offers")
 
 
 class DashboardEventItem(BaseModel):
@@ -395,6 +402,10 @@ class ProductCreateRequest(BaseModel):
     category: str = Field(..., description="Product category (required)")
     brand: str | None = Field(None, description="Brand name")
     price: float | None = Field(None, ge=0.0, description="Product unit price (>= 0)")
+    offer_price: float | None = Field(None, ge=0.0, description="Discounted product price, lower than price")
+    offer_label: str | None = Field(None, max_length=80, description="Customer-facing promotion label")
+    offer_start_at: str | None = Field(None, description="Optional ISO 8601 start time with timezone")
+    offer_end_at: str | None = Field(None, description="Optional ISO 8601 end time with timezone")
     in_stock: int | None = Field(1, description="Stock status (1 for in stock, 0 for out of stock)")
     description: str | None = Field(None, description="Product description")
     image_url: str | None = Field(None, description="URL of product image")
@@ -408,6 +419,10 @@ class ProductUpdateRequest(BaseModel):
     category: str | None = Field(None, description="Updated category")
     brand: str | None = Field(None, description="Updated brand")
     price: float | None = Field(None, ge=0.0, description="Updated price (>= 0)")
+    offer_price: float | None = Field(None, ge=0.0, description="Discounted product price; null clears the offer")
+    offer_label: str | None = Field(None, max_length=80, description="Customer-facing promotion label")
+    offer_start_at: str | None = Field(None, description="Optional ISO 8601 start time with timezone")
+    offer_end_at: str | None = Field(None, description="Optional ISO 8601 end time with timezone")
     in_stock: int | None = Field(None, description="Updated stock status (1 or 0)")
     description: str | None = Field(None, description="Updated description")
     image_url: str | None = Field(None, description="Updated image URL")

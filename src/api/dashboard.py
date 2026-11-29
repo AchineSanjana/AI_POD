@@ -478,6 +478,11 @@ def get_dashboard_analytics(
         recommendation_add_to_carts=telem.get("recommendation_add_to_carts", 0),
         recommendation_purchases=telem.get("recommendation_purchases", 0),
         recommendation_ctr=telem.get("recommendation_ctr"),
+        offer_requests=telem.get("offer_requests", 0),
+        offer_clicks=telem.get("offer_clicks", 0),
+        offer_add_to_carts=telem.get("offer_add_to_carts", 0),
+        offer_purchases=telem.get("offer_purchases", 0),
+        offer_ctr=telem.get("offer_ctr"),
     )
 
 

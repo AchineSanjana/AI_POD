@@ -126,10 +126,10 @@ async def track_event(
 
     source = raw_body.get("source")
     if source is not None:
-        if not isinstance(source, str) or source not in {"similar", "recommendation", "organic"}:
+        if not isinstance(source, str) or source not in {"similar", "recommendation", "offer", "organic"}:
             raise HTTPException(
                 status_code=422,
-                detail="Invalid 'source': must be one of 'similar', 'recommendation', 'organic'",
+                detail="Invalid 'source': must be one of 'similar', 'recommendation', 'offer', 'organic'",
             )
 
     rec_id = raw_body.get("rec_id")

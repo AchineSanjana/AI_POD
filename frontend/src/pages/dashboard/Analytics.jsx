@@ -68,7 +68,7 @@ export default function Analytics() {
     <div>
       <div style={{ marginBottom:32 }}>
         <h3 style={{ marginBottom:8 }}>Analytics</h3>
-        <p style={{ fontSize:14 }}>Tracking event volume, recommendation conversion, and similar products telemetry over the last 7 days.</p>
+        <p style={{ fontSize:14 }}>Tracking recommendations, personalized offers, and similar products over the last 7 days.</p>
       </div>
 
       {error && <div className="alert alert-error mb-6">{error}</div>}
@@ -166,6 +166,28 @@ export default function Analytics() {
               {loading ? '…' : recPurchases.toLocaleString()}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Personalized offers */}
+      <div className="card mb-8">
+        <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:16 }}>
+          <Sparkles size={16} color="#f59e0b"/>
+          <h4 style={{ margin:0 }}>Personalized Offers & Promotions</h4>
+        </div>
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))', gap:14 }}>
+          {[
+            ['Requests', data?.offer_requests ?? 0],
+            ['Clicks', data?.offer_clicks ?? 0],
+            ['Add to carts', data?.offer_add_to_carts ?? 0],
+            ['Purchases', data?.offer_purchases ?? 0],
+            ['CTR', data?.offer_ctr == null ? '—' : `${(data.offer_ctr * 100).toFixed(1)}%`],
+          ].map(([label, value]) => (
+            <div key={label} style={{ background:'var(--bg-surface)', padding:'12px 16px', borderRadius:'var(--radius-sm)', border:'1px solid var(--border)' }}>
+              <div style={{ fontSize:11, color:'var(--text-muted)', textTransform:'uppercase' }}>{label}</div>
+              <div style={{ fontSize:'1.4rem', fontWeight:700, marginTop:4 }}>{loading ? '…' : typeof value === 'number' ? value.toLocaleString() : value}</div>
+            </div>
+          ))}
         </div>
       </div>
 

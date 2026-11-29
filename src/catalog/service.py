@@ -28,6 +28,7 @@ import pandas as pd
 
 from src.catalog.audit import get_catalog_history, record_catalog_audit
 from src.catalog.feed_parser import _clean_price, parse_catalog_feed
+from src.catalog.promotions import OFFER_FIELDS, active_offer, normalize_offer_fields
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
 
@@ -40,6 +41,10 @@ STANDARD_COLUMNS = [
     "status",
     "brand",
     "price",
+    "offer_price",
+    "offer_label",
+    "offer_start_at",
+    "offer_end_at",
     "in_stock",
     "description",
     "image_url",
@@ -123,13 +128,14 @@ def _format_product_row(row_dict: dict[str, Any]) -> dict[str, Any]:
                 cleaned[k] = int(v)
             except (ValueError, TypeError):
                 cleaned[k] = 1
-        elif k == "price":
+        elif k in {"price", "offer_price"}:
             try:
                 cleaned[k] = float(v)
             except (ValueError, TypeError):
                 cleaned[k] = None
         else:
             cleaned[k] = str(v).strip()
+    cleaned["offer"] = active_offer(cleaned)
     return cleaned
 
 
@@ -551,6 +557,7 @@ def add_product(
         raise ValueError(f"Invalid price value '{raw_price}'. Must be a non-negative number.")
     if cleaned_price is not None and cleaned_price < 0:
         raise ValueError("Price must be a non-negative number.")
+    offer = normalize_offer_fields(data, cleaned_price)
 
     df, version = load_catalog(tenant_id, storage=storage, auto_seed=True, who=who)
     exp_ver = expected_version if expected_version is not None else version
@@ -566,6 +573,7 @@ def add_product(
         "status": "active",
         "brand": _clean_str(data.get("brand")),
         "price": cleaned_price,
+        **offer,
         "in_stock": int(data.get("in_stock", 1)) if data.get("in_stock") is not None else 1,
         "description": _clean_str(data.get("description")),
         "image_url": _clean_str(data.get("image_url")),
@@ -638,6 +646,9 @@ def update_product(
         if cleaned_price is not None and cleaned_price < 0:
             raise ValueError("Price must be a non-negative number.")
         row["price"] = cleaned_price
+
+    if any(field in update_data for field in OFFER_FIELDS) or "price" in update_data:
+        row.update(normalize_offer_fields(update_data, row.get("price"), existing=row))
 
     if "in_stock" in update_data:
         try:
@@ -855,10 +866,11 @@ def bulk_action(
 def generate_catalog_template(format: str = "csv") -> str:
     """Generate sample catalogue CSV template with headers and example row."""
     lines = [
-        ",".join(STANDARD_COLUMNS[:10]),
+        ",".join(STANDARD_COLUMNS[:6] + STANDARD_COLUMNS[10:14] + STANDARD_COLUMNS[6:10]),
         "PROD-001,Wireless Noise-Canceling Headphones,Electronics,active,AcroSound,199.99,1,"
         "Premium over-ear wireless headphones with ANC,https://example.com/images/prod-001.jpg,"
-        "https://example.com/products/prod-001",
+        "https://example.com/products/prod-001,149.99,Launch special,"
+        "2026-01-01T00:00:00Z,2030-01-01T00:00:00Z",
     ]
     return "\n".join(lines) + "\n"
 
@@ -1062,6 +1074,13 @@ def parse_and_preview_upload(
             elif cleaned_price < 0:
                 row_errors.append(f"Invalid price '{raw_price}': must be non-negative (>= 0)")
 
+        offer = None
+        if not row_errors:
+            try:
+                offer = normalize_offer_fields(rec, cleaned_price)
+            except ValueError as exc:
+                row_errors.append(str(exc))
+
         if row_errors:
             for err in row_errors:
                 errors.append({"row": row_num, "message": err})
@@ -1071,6 +1090,7 @@ def parse_and_preview_upload(
             clean_rec["product_name"] = name
             clean_rec["category"] = cat
             clean_rec["price"] = cleaned_price
+            clean_rec.update(offer or {})
             valid_rows.append(clean_rec)
 
     # 3. Diff Calculation against Current Catalogue

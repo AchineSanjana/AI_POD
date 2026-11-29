@@ -27,6 +27,7 @@ from src.api.schemas import (
     SimilarProductsResponse,
 )
 from src.catalog.active_set import get_active_catalog
+from src.catalog.promotions import active_offer, rank_offers
 from src.similarity import find_similar_products
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
@@ -488,6 +489,15 @@ def _handle_recommendation(
     clean_cid = customer_id.strip()
     start_t = time.perf_counter()
     recs, is_fallback, reason = _recommend_for_customer(tenant_id, clean_cid, top_n)
+    active_set = get_active_catalog(tenant_id)
+    if active_set:
+        for item in recs:
+            catalog_item = active_set.get(str(item["product_id"]), {})
+            if catalog_item.get("product_url"):
+                item["product_url"] = catalog_item["product_url"]
+            offer = active_offer(catalog_item)
+            if offer:
+                item["offer"] = offer
     latency_ms = (time.perf_counter() - start_t) * 1000.0
 
     source = "live"
@@ -553,6 +563,42 @@ def create_recommendations(
 ) -> dict[str, Any]:
     """Retrieve recommendations using a JSON request body."""
     return _handle_recommendation(tenant_id, payload.customer_id, payload.top_n, request)
+
+
+@router.get(
+    "/offers",
+    response_model=RecommendationsResponse,
+    summary="Get personalized active offers",
+    description="Rank currently valid catalog promotions using the customer's recommendation profile.",
+)
+def get_personalized_offers(
+    customer_id: str = Query(..., description="Customer ID used for personalized ranking"),
+    top_n: int = Query(5, ge=1, le=20),
+    request: Request = None,
+    tenant_id: str = Depends(get_current_tenant),
+) -> dict[str, Any]:
+    clean_cid = customer_id.strip()
+    if not clean_cid:
+        raise HTTPException(status_code=400, detail="customer_id cannot be blank")
+    start_t = time.perf_counter()
+    active_set = get_active_catalog(tenant_id) or {}
+    if active_set:
+        candidates, fallback, reason = _recommend_for_customer(tenant_id, clean_cid, 100)
+        offers = rank_offers(active_set, candidates, top_n)
+    else:
+        offers, fallback, reason = [], True, "no_catalog"
+    rec_id = secrets.token_hex(8)
+    source = "test" if request and request.headers.get("x-aipod-source") == "wizard-test" else "live"
+    record_recommendation(
+        tenant_id=tenant_id, customer_id=clean_cid, top_n=top_n,
+        fallback=fallback, reason=reason,
+        latency_ms=(time.perf_counter() - start_t) * 1000,
+        source=source, recommended_products=[item["product_id"] for item in offers],
+        kind="offer", rec_id=rec_id,
+    )
+    return {"tenant_id": tenant_id, "customer_id": clean_cid,
+            "recommendations": offers, "fallback": fallback, "reason": reason,
+            "rec_id": rec_id}
 
 
 @router.get(
