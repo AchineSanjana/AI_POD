@@ -96,7 +96,7 @@ def create_paddle_portal_session(
         "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
         "JOIN paddle_customers AS c ON c.customer_id = s.customer_id "
         "WHERE i.tenant_id = %s AND i.status IN ('paid', 'trialing') "
-        "ORDER BY i.updated_at DESC LIMIT 20",
+        "ORDER BY i.created_at DESC LIMIT 20",
         (tenant_id,),
     ).fetchall()
     if not rows:
@@ -181,7 +181,7 @@ def get_tenant_snapshot(conn: Any, tenant_id: str, now: datetime | None = None) 
         "FROM paddle_checkout_intents AS i "
         "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
         "WHERE i.tenant_id = %s AND i.status IN ('paid', 'trialing') "
-        "ORDER BY i.updated_at DESC LIMIT 1", (owner_id,),
+        "ORDER BY i.created_at DESC LIMIT 1", (owner_id,),
     ).fetchone()
     if subscription:
         snapshot["scheduled_change_action"] = subscription["scheduled_change_action"]
@@ -350,6 +350,12 @@ def create_paddle_checkout(
     ).fetchone()
     if existing and existing["plan_code"] != "trial" and existing["status"] in {"active", "trialing", "past_due"}:
         raise HTTPException(status_code=409, detail="An active package already exists")
+    pending = conn.execute(
+        "SELECT 1 FROM paddle_checkout_intents WHERE tenant_id = %s AND status = 'pending' "
+        "AND created_at > NOW() - INTERVAL '30 minutes' LIMIT 1", (tenant_id,),
+    ).fetchone()
+    if pending:
+        raise HTTPException(status_code=409, detail="A checkout is already in progress. Wait for confirmation before starting another.")
     intent_id = uuid.uuid4()
     conn.execute(
         "INSERT INTO paddle_checkout_intents (intent_id, tenant_id, plan_code, price_id) VALUES (%s, %s, %s, %s)",
@@ -372,7 +378,7 @@ def _plan_change_context(conn: Any, tenant_id: str, target: str) -> dict[str, An
         "JOIN paddle_checkout_intents AS i ON i.tenant_id = e.tenant_id "
         "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
         "WHERE e.tenant_id = %s AND i.status IN ('paid', 'trialing') "
-        "ORDER BY i.updated_at DESC LIMIT 1", (tenant_id,),
+        "ORDER BY i.created_at DESC LIMIT 1", (tenant_id,),
     ).fetchone()
     if not current or current["status"] not in {"active", "trialing"}:
         raise HTTPException(status_code=409, detail="An active Paddle subscription is required")

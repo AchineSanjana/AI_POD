@@ -10,6 +10,7 @@ export default function CheckoutWelcome() {
   const [plan, setPlan] = useState(null);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -34,7 +35,7 @@ export default function CheckoutWelcome() {
     }
     check();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [refreshPlan]);
+  }, [refreshPlan, retry]);
 
   return <main style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24 }}>
     <div style={{ position:'fixed', top:20, right:24 }}><AccountPlanIdentity /></div>
@@ -45,11 +46,15 @@ export default function CheckoutWelcome() {
       <p style={{ margin:'14px 0 24px', color:'var(--text-secondary)', lineHeight:1.6 }}>
         {plan
           ? `Paddle confirmed your ${plan.plan_code === 'growth' ? 'Pro' : plan.plan_code === 'scale' ? 'Advanced' : 'Starter'} ${plan.status === 'trialing' ? 'trial' : 'subscription'}.`
-          : error || 'Paddle sends a signed confirmation to the server. Your plan will appear in the dashboard after that confirmation arrives.'}
+          : error || (checking
+            ? 'Paddle sends a signed confirmation to the server. Your plan will appear here when it arrives.'
+            : 'Confirmation is delayed. Check again in a moment. Please do not complete another checkout while this payment is being confirmed.')}
       </p>
-      <Link className="btn btn-primary" to={plan ? '/dashboard/keys' : '/dashboard/plans'}>
-        {plan ? 'Claim your API keys' : 'Open plans and billing'}
-      </Link>
+      {plan ? <Link className="btn btn-primary" to="/dashboard/keys">Claim your API keys</Link>
+        : <button className="btn btn-primary" type="button" disabled={checking}
+            onClick={() => { setError(''); setChecking(true); setRetry(value => value + 1); }}>
+            {checking ? 'Checking confirmation…' : 'Check again'}
+          </button>}
     </section>
   </main>;
 }

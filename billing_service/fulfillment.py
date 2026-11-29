@@ -150,6 +150,10 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
         "ON s.subscription_id = i.subscription_id "
         "WHERE i.subscription_id = %s AND i.status IN ('paid', 'trialing') "
         "AND s.tenant_id = i.tenant_id "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM paddle_checkout_intents AS newer "
+        "WHERE newer.tenant_id = i.tenant_id AND newer.status IN ('paid', 'trialing') "
+        "AND newer.created_at > i.created_at) "
         "ORDER BY i.created_at DESC LIMIT 1",
         (subscription_id,),
     ).fetchone()
