@@ -49,7 +49,7 @@ def billing_mode(kind: str, status: str) -> SubscriptionProrationBillingMode:
         raise ValueError("Plan changes require an active or trialing subscription")
     if kind == "downgrade" or status == "trialing":
         return SubscriptionProrationBillingMode.DoNotBill
-    if kind == "upgrade":
+    if kind in {"upgrade", "interval_change"}:
         return SubscriptionProrationBillingMode.ProratedImmediately
     raise ValueError("Unknown plan change")
 

@@ -119,12 +119,14 @@ def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "mont
     return document
 
 
-def request_paddle_plan_change(tenant_id: str, plan_code: str, *, preview: bool) -> dict[str, Any]:
+def request_paddle_plan_change(tenant_id: str, plan_code: str, *, preview: bool, interval: str | None = None) -> dict[str, Any]:
     """Forward an owner-bound plan change to the private sandbox billing service."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise ValueError("Invalid tenant ID")
     if plan_code not in {"starter", "growth", "scale"}:
         raise ValueError("Choose a valid plan")
+    if interval is not None and interval not in {"month", "year"}:
+        raise ValueError("Choose a valid billing interval")
     base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
     token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
     if not base_url or len(token) < 32:
@@ -132,11 +134,13 @@ def request_paddle_plan_change(tenant_id: str, plan_code: str, *, preview: bool)
     suffix = "/preview" if preview else ""
     response = requests.post(
         f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/plan-change{suffix}",
-        headers={"X-Internal-Token": token}, json={"plan_code": plan_code}, timeout=30.0,
+        headers={"X-Internal-Token": token}, json={"plan_code": plan_code, "interval": interval}, timeout=30.0,
     )
     response.raise_for_status()
     document = response.json()
-    if document.get("plan_code") != plan_code or document.get("kind") not in {"upgrade", "downgrade"}:
+    if (document.get("plan_code") != plan_code
+            or document.get("kind") not in {"upgrade", "downgrade", "interval_change"}
+            or (interval is not None and document.get("interval") != interval)):
         raise ValueError("Billing service returned an invalid plan change")
     if not preview:
         clear_entitlement_cache()

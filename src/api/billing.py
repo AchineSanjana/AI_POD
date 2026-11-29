@@ -30,6 +30,7 @@ class CheckoutSelection(BaseModel):
 
 class PlanChangeSelection(BaseModel):
     plan_code: str
+    interval: str | None = None
 
 
 @router.get("/catalog")
@@ -110,7 +111,7 @@ def preview_plan_change(
     account: dict[str, Any] = Depends(get_current_account),
 ) -> dict[str, Any]:
     try:
-        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=True)
+        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=True, interval=selection.interval)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code in {400, 403, 409}:
             raise HTTPException(status_code=409, detail=exc.response.json().get("detail", "Plan change unavailable")) from exc
@@ -125,7 +126,7 @@ def change_plan(
     account: dict[str, Any] = Depends(get_current_account),
 ) -> dict[str, Any]:
     try:
-        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=False)
+        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=False, interval=selection.interval)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code in {400, 403, 409}:
             raise HTTPException(status_code=409, detail=exc.response.json().get("detail", "Plan change unavailable")) from exc

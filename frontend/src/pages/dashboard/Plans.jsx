@@ -65,7 +65,7 @@ export default function Plans() {
     try {
       const status = await refreshPlan();
       setSubscription(status);
-      setAwaitingUpgrade((current) => status?.plan_code === current ? '' : current);
+      setAwaitingUpgrade((current) => `${status?.plan_code}:${status?.current_interval}` === current ? '' : current);
     } catch (error) {
       setMessage(error.message || 'Could not check your subscription.');
     }
@@ -176,19 +176,21 @@ export default function Plans() {
     setBusy(tier.code);
     setMessage('Checking the Paddle sandbox plan change…');
     try {
-      const preview = await previewBillingPlanChange(tier.code);
+      const preview = await previewBillingPlanChange(tier.code, interval);
       const effective = preview.effective_at ? new Date(preview.effective_at).toLocaleString() : null;
       const summary = preview.kind === 'upgrade'
         ? `Switch to ${tier.name} now? ${preview.charge_now ? `Paddle will charge ${preview.charge_now} now.` : 'Your trial continues with no charge today.'} ${preview.next_payment ? `Next payment preview: ${preview.next_payment}.` : ''}`
+        : preview.kind === 'interval_change'
+        ? `Switch ${tier.name} to ${interval === 'year' ? 'yearly' : 'monthly'} billing now? ${preview.charge_now ? `Paddle will charge ${preview.charge_now} now.` : 'Paddle shows no immediate charge.'} ${preview.next_payment ? `Next payment preview: ${preview.next_payment}.` : ''}`
         : `Schedule ${tier.name} for ${effective}? Your current plan stays active until then. No charge today.${preview.next_payment ? ` Next payment preview: ${preview.next_payment}.` : ''}`;
       if (!window.confirm(summary)) {
         setMessage('No plan change made.');
         return;
       }
-      const result = await changeBillingPlan(tier.code);
-      if (result.kind === 'upgrade') {
-        setAwaitingUpgrade(tier.code);
-        setMessage(`Paddle accepted the ${tier.name} upgrade. Waiting for the verified subscription update.`);
+      const result = await changeBillingPlan(tier.code, interval);
+      if (result.kind === 'upgrade' || result.kind === 'interval_change') {
+        setAwaitingUpgrade(`${tier.code}:${interval}`);
+        setMessage(`Paddle accepted the ${tier.name} ${interval === 'year' ? 'yearly' : 'monthly'} change. Waiting for the verified subscription update.`);
       } else {
         setMessage(`${tier.name} is scheduled for ${new Date(result.effective_at).toLocaleString()}. Your current access continues until then.`);
       }
@@ -239,13 +241,13 @@ export default function Plans() {
           <span className="billing-section-label">YOUR SUBSCRIPTION</span>
           <h4>{STATUS_LABELS[subscription?.status] || 'No paid plan yet'}</h4>
           <p>{subscription?.plan_code && subscription.plan_code !== 'trial'
-            ? `${catalog?.tiers.find((tier) => tier.code === subscription.plan_code)?.name || subscription.plan_code} plan`
+            ? `${catalog?.tiers.find((tier) => tier.code === subscription.plan_code)?.name || subscription.plan_code} plan${subscription.current_interval ? ` · ${subscription.current_interval === 'year' ? 'Yearly' : 'Monthly'} billing` : ''}`
             : 'Choose a plan below to start a Paddle sandbox checkout.'}</p>
           {subscription?.scheduled_change_action === 'cancel' &&
             <p>Cancellation is scheduled. Your trial or paid access continues until Paddle ends the subscription.</p>}
           {subscription?.pending_plan_code && <p>
             {catalog?.tiers.find((tier) => tier.code === subscription.pending_plan_code)?.name || subscription.pending_plan_code}
-            {' '}starts {new Date(subscription.pending_effective_at).toLocaleString()}. Current plan access continues until then.
+            {' '}starts {new Date(subscription.pending_effective_at).toLocaleString()}. Current plan access continues until then. Billing frequency changes are available after this scheduled tier change takes effect.
           </p>}
           {subscription?.plan_change_review_needed &&
             <p>A previous plan change needs billing review. Your current access remains available.</p>}
@@ -270,8 +272,8 @@ export default function Plans() {
           <h4>Find your fit</h4>
         </div>
         <div className="billing-switch" role="group" aria-label="Billing frequency">
-          <button type="button" disabled={hasPlan} className={interval === 'month' ? 'selected' : ''} onClick={() => setInterval('month')}>Monthly</button>
-          <button type="button" disabled={hasPlan} className={interval === 'year' ? 'selected' : ''} onClick={() => setInterval('year')}>Yearly</button>
+          <button type="button" className={interval === 'month' ? 'selected' : ''} onClick={() => setInterval('month')}>Monthly</button>
+          <button type="button" className={interval === 'year' ? 'selected' : ''} onClick={() => setInterval('year')}>Yearly</button>
         </div>
       </div>
 
@@ -280,7 +282,10 @@ export default function Plans() {
         {loading ? <p className="billing-loading">Loading localized Paddle prices…</p> :
           catalog?.tiers.map((tier, tierIndex) => {
             const priceId = tier.priceId?.[interval];
-            const isCurrent = hasPlan && tierIndex === activeTierIndex;
+            const changingFrequency = hasPlan && interval !== subscription.current_interval;
+            const isCurrent = hasPlan && tierIndex === activeTierIndex && !changingFrequency;
+            const isFrequencyChange = hasPlan && tierIndex === activeTierIndex && changingFrequency;
+            const mixedChange = changingFrequency && tierIndex !== activeTierIndex;
             const isUpgrade = hasPlan && tierIndex > activeTierIndex;
             const isDowngrade = hasPlan && tierIndex < activeTierIndex;
             return <article className={`card billing-card ${tier.code === 'growth' ? 'billing-featured' : ''}`} key={tier.code}>
@@ -291,13 +296,15 @@ export default function Plans() {
               <span className="billing-period">{catalog.previewOnly ? 'Local UI preview' : `per ${interval === 'month' ? 'month' : 'year'} · Paddle localized total`}</span>
               <ul>{tier.features.map((feature) => <li key={feature}><Check size={15}/>{feature}</li>)}</ul>
               <button className="btn btn-primary" type="button"
-                disabled={!!busy || !prices[priceId] || isCurrent || (hasPlan && !canChangePlan)}
+                disabled={!!busy || !prices[priceId] || isCurrent || mixedChange || (hasPlan && !canChangePlan)}
                 onClick={() => hasPlan ? changePlan(tier) : subscribe(tier)}>
                 {catalog.previewOnly ? 'Checkout needs sandbox service'
                   : busy === tier.code ? 'Checking Paddle…'
                   : isCurrent ? 'Current plan'
+                  : mixedChange ? 'Switch billing period first'
                   : subscription?.pending_plan_code === tier.code ? 'Scheduled for renewal'
                   : hasPlan && !canChangePlan ? 'Plan change unavailable'
+                  : isFrequencyChange ? `Switch to ${interval === 'year' ? 'yearly' : 'monthly'} billing`
                   : isUpgrade ? `Upgrade to ${tier.name} now`
                   : isDowngrade ? `Schedule ${tier.name} at renewal`
                   : `Subscribe to ${tier.name}`}
@@ -306,7 +313,7 @@ export default function Plans() {
           })}
       </div>
       <p className="billing-footnote">Paddle calculates the displayed amount for your location, including applicable tax. Sandbox card: 4242 4242 4242 4242, any future expiry, and any valid CVC. Package access updates after Paddle's verified webhook.</p>
-      {hasPlan && <p className="billing-footnote">Existing subscribers keep the same billing interval when changing tiers. An active-plan upgrade uses the saved Paddle payment method and may charge a prorated amount now; a trial upgrade continues the trial. A downgrade keeps current access until renewal, when Paddle bills the lower tier.</p>}
+      {hasPlan && <p className="billing-footnote">Switch monthly or yearly billing on your current tier, then change tiers separately. Paddle previews any immediate charge or credit before you confirm. A trial continues without a charge today. A tier downgrade keeps current access until renewal.</p>}
       <p className="billing-footnote">Cancel in Paddle before the trial ends to stop its first charge. The cancellation is scheduled for the trial end, so access remains until then. Your card is managed separately in the Paddle customer portal; cancellation does not automatically delete it.</p>
     </div>
   );

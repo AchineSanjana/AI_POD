@@ -53,6 +53,8 @@ def test_plan_rules_match_access_and_billing_expectations():
     assert change_kind("scale", "starter") == "downgrade"
     assert billing_mode("upgrade", "active") == SubscriptionProrationBillingMode.ProratedImmediately
     assert billing_mode("upgrade", "trialing") == SubscriptionProrationBillingMode.DoNotBill
+    assert billing_mode("interval_change", "active") == SubscriptionProrationBillingMode.ProratedImmediately
+    assert billing_mode("interval_change", "trialing") == SubscriptionProrationBillingMode.DoNotBill
     assert billing_mode("downgrade", "active") == SubscriptionProrationBillingMode.DoNotBill
     with pytest.raises(ValueError):
         change_kind("starter", "starter")
@@ -111,6 +113,33 @@ def test_starter_upgrade_uses_immediate_proration_and_no_downgrade_row(monkeypat
     assert result["kind"] == "upgrade"
     assert db.pending is None
     assert seen == [("pri_growth", SubscriptionProrationBillingMode.ProratedImmediately)]
+
+
+@pytest.mark.parametrize("status, expected_mode", [
+    ("active", SubscriptionProrationBillingMode.ProratedImmediately),
+    ("trialing", SubscriptionProrationBillingMode.DoNotBill),
+])
+def test_same_tier_monthly_to_yearly_switches_existing_subscription(monkeypatch, status, expected_mode):
+    db = PlanConnection(plan="starter", price="pri_starter_month", status=status)
+    monkeypatch.setattr(billing_app, "price_details", lambda price: ("starter", "month"))
+    monkeypatch.setattr(billing_app, "target_price", lambda plan, interval: f"pri_{plan}_{interval}")
+    seen = []
+    monkeypatch.setattr(billing_app, "apply_change", lambda sub, price, mode: seen.append((sub, price, mode)))
+    selection = billing_app.PlanChangeRequest(plan_code="starter", interval="year")
+    result = billing_app.apply_paddle_plan_change("owned_company", selection, None, db)
+    assert result == {"kind": "interval_change", "plan_code": "starter", "interval": "year", "effective_at": None}
+    assert seen == [("sub_owned", "pri_starter_year", expected_mode)]
+    assert db.pending is None
+
+
+def test_tier_and_billing_frequency_change_require_separate_steps(monkeypatch):
+    db = PlanConnection(plan="starter", price="pri_starter_month")
+    monkeypatch.setattr(billing_app, "price_details", lambda price: ("starter", "month"))
+    with pytest.raises(HTTPException) as error:
+        billing_app.preview_paddle_plan_change(
+            "owned_company", billing_app.PlanChangeRequest(plan_code="growth", interval="year"), None, db,
+        )
+    assert error.value.status_code == 409
 
 
 def test_verified_webhook_keeps_advanced_access_until_downgrade_date(monkeypatch):

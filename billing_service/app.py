@@ -53,6 +53,7 @@ class SandboxCheckoutRequest(BaseModel):
 
 class PlanChangeRequest(BaseModel):
     plan_code: str
+    interval: str | None = None
 
 
 def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
@@ -365,7 +366,7 @@ def create_paddle_checkout(
             "environment": "sandbox"}
 
 
-def _plan_change_context(conn: Any, tenant_id: str, target: str) -> dict[str, Any]:
+def _plan_change_context(conn: Any, tenant_id: str, target: str, target_interval: str | None = None) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise HTTPException(status_code=400, detail="Invalid tenant")
     if target not in {"starter", "growth", "scale"}:
@@ -392,15 +393,25 @@ def _plan_change_context(conn: Any, tenant_id: str, target: str) -> dict[str, An
         raise HTTPException(status_code=409, detail="Cancel the scheduled downgrade before changing plans again")
     try:
         _, interval = price_details(current["price_id"])
-        kind = change_kind(current["plan_code"], target)
-        new_price = target_price(target, interval)
+        selected_interval = target_interval or interval
+        if selected_interval not in {"month", "year"}:
+            raise ValueError("Choose a valid billing interval")
+        if target == current["plan_code"]:
+            if selected_interval == interval:
+                raise ValueError("Choose a different plan or billing interval")
+            kind = "interval_change"
+        else:
+            if selected_interval != interval:
+                raise ValueError("Change billing frequency separately from the plan tier")
+            kind = change_kind(current["plan_code"], target)
+        new_price = target_price(target, selected_interval)
         mode = billing_mode(kind, current["status"])
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     end = current["period_end"]
     if not end or end <= datetime.now(timezone.utc) + timedelta(minutes=30):
         raise HTTPException(status_code=409, detail="Current billing period is unavailable; refresh your subscription")
-    return {**current, "kind": kind, "interval": interval, "target": target,
+    return {**current, "kind": kind, "interval": selected_interval, "target": target,
             "target_price": new_price, "mode": mode}
 
 
@@ -409,7 +420,7 @@ def preview_paddle_plan_change(
     tenant_id: str, details: PlanChangeRequest,
     _: None = Depends(require_internal_token), conn: Any = Depends(get_connection),
 ) -> dict[str, Any]:
-    context = _plan_change_context(conn, tenant_id, details.plan_code)
+    context = _plan_change_context(conn, tenant_id, details.plan_code, details.interval)
     try:
         totals = preview_change(context["subscription_id"], context["target_price"], context["mode"])
     except Exception as exc:
@@ -426,7 +437,7 @@ def apply_paddle_plan_change(
     tenant_id: str, details: PlanChangeRequest,
     _: None = Depends(require_internal_token), conn: Any = Depends(get_connection),
 ) -> dict[str, Any]:
-    context = _plan_change_context(conn, tenant_id, details.plan_code)
+    context = _plan_change_context(conn, tenant_id, details.plan_code, details.interval)
     if context["kind"] == "downgrade":
         # Commit this guard before Paddle's call. Its webhook can arrive before
         # the API response, so provisioning must already know to retain access.
@@ -457,7 +468,7 @@ def apply_paddle_plan_change(
     if context["kind"] == "downgrade":
         conn.execute("UPDATE paddle_plan_changes SET state = 'pending', updated_at = NOW() "
                      "WHERE tenant_id = %s AND state = 'preparing'", (tenant_id,))
-    return {"kind": context["kind"], "plan_code": details.plan_code,
+    return {"kind": context["kind"], "plan_code": details.plan_code, "interval": context["interval"],
             "effective_at": context["period_end"].isoformat() if context["kind"] == "downgrade" else None}
 
 
