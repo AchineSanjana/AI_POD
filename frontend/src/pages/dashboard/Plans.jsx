@@ -312,9 +312,7 @@ export default function Plans() {
             </article>;
           })}
       </div>
-      <p className="billing-footnote">Paddle calculates the displayed amount for your location, including applicable tax. Sandbox card: 4242 4242 4242 4242, any future expiry, and any valid CVC. Package access updates after Paddle's verified webhook.</p>
-      {hasPlan && <p className="billing-footnote">Switch monthly or yearly billing on your current tier, then change tiers separately. Paddle previews any immediate charge or credit before you confirm. A trial continues without a charge today. A tier downgrade keeps current access until renewal.</p>}
-      <p className="billing-footnote">Cancel in Paddle before the trial ends to stop its first charge. The cancellation is scheduled for the trial end, so access remains until then. Your card is managed separately in the Paddle customer portal; cancellation does not automatically delete it.</p>
+      <p className="billing-footnote">Sandbox test cards: successful payment — 4242 4242 4242 4242; declined payment — 4000 0000 0000 0002.</p>
     </div>
   );
 }
