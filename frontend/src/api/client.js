@@ -246,6 +246,14 @@ export const undoCatalogCommit = () =>
 // the existing login session; the browser never receives the server API key.
 export const getBillingCatalog = () => request('/billing/catalog');
 export const getBillingStatus = () => request('/billing/status');
+export const previewBillingPlanChange = (plan_code) =>
+  request('/billing/plan-change/preview', {
+    method: 'POST', body: JSON.stringify({ plan_code }),
+  });
+export const changeBillingPlan = (plan_code) =>
+  request('/billing/plan-change', {
+    method: 'POST', body: JSON.stringify({ plan_code }),
+  });
 export const prepareBillingCheckout = (plan_code, interval) =>
   request('/billing/checkout', {
     method: 'POST',

@@ -19,9 +19,13 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
+from paddle_billing.Exceptions.ApiError import ApiError
 
 from billing_service.fulfillment import dispatch_verified_event, parse_verified_event
 from billing_service.paddle import catalog_config, checkout_config, create_portal_session_url, verify_signature
+from billing_service.plan_changes import (
+    apply_change, billing_mode, change_kind, price_details, preview_change, target_price,
+)
 
 app = FastAPI(title="AI-POD Billing Read API", docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger(__name__)
@@ -45,6 +49,10 @@ class BusinessLink(BaseModel):
 class SandboxCheckoutRequest(BaseModel):
     plan_code: str
     interval: str = "month"
+
+
+class PlanChangeRequest(BaseModel):
+    plan_code: str
 
 
 def require_internal_token(x_internal_token: str | None = Header(None)) -> None:
@@ -169,7 +177,8 @@ def get_tenant_snapshot(conn: Any, tenant_id: str, now: datetime | None = None) 
         "expires_at": (issued + timedelta(seconds=60)).isoformat(),
     }
     subscription = conn.execute(
-        "SELECT s.scheduled_change_action, s.scheduled_change_at FROM paddle_checkout_intents AS i "
+        "SELECT s.scheduled_change_action, s.scheduled_change_at, s.price_id "
+        "FROM paddle_checkout_intents AS i "
         "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
         "WHERE i.tenant_id = %s AND i.status IN ('paid', 'trialing') "
         "ORDER BY i.updated_at DESC LIMIT 1", (owner_id,),
@@ -180,6 +189,28 @@ def get_tenant_snapshot(conn: Any, tenant_id: str, now: datetime | None = None) 
             subscription["scheduled_change_at"].isoformat()
             if subscription["scheduled_change_at"] else None
         )
+        try:
+            snapshot["current_interval"] = price_details(subscription["price_id"])[1]
+        except ValueError:
+            pass
+    pending = conn.execute(
+        "SELECT from_plan_code, to_plan_code, effective_at, state "
+        "FROM paddle_plan_changes WHERE tenant_id = %s AND state IN ('preparing', 'pending')",
+        (owner_id,),
+    ).fetchone()
+    if pending:
+        if pending["state"] == "preparing":
+            snapshot["plan_change_review_needed"] = True
+        elif pending["effective_at"] > issued:
+            snapshot["pending_plan_code"] = pending["to_plan_code"]
+            snapshot["pending_effective_at"] = pending["effective_at"].isoformat()
+        elif pending["state"] == "pending":
+            # Protect against a delayed renewal webhook; the signed read never
+            # grants the higher tier after its promised end date.
+            from billing_service.paddle import PLAN_LIMITS
+            snapshot["plan_code"] = pending["to_plan_code"]
+            (snapshot["included_personalized"], snapshot["included_events"],
+             snapshot["rate_limit_rpm"]) = PLAN_LIMITS[pending["to_plan_code"]]
     if policy["plan_code"] == "trial":
         trial = conn.execute(
             "SELECT grant_id, package_preference, started_at, expires_at "
@@ -326,6 +357,102 @@ def create_paddle_checkout(
     )
     return {"intent_id": str(intent_id), "client_token": token, "price_id": price_id,
             "environment": "sandbox"}
+
+
+def _plan_change_context(conn: Any, tenant_id: str, target: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise HTTPException(status_code=400, detail="Invalid tenant")
+    if target not in {"starter", "growth", "scale"}:
+        raise HTTPException(status_code=400, detail="Choose a valid plan")
+    if conn.execute("SELECT 1 FROM billing_account_tenants WHERE tenant_id = %s", (tenant_id,)).fetchone():
+        raise HTTPException(status_code=403, detail="Change the company account plan")
+    current = conn.execute(
+        "SELECT e.plan_code, s.subscription_id, s.price_id, s.status, s.period_end, "
+        "s.scheduled_change_action FROM tenant_entitlements AS e "
+        "JOIN paddle_checkout_intents AS i ON i.tenant_id = e.tenant_id "
+        "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
+        "WHERE e.tenant_id = %s AND i.status IN ('paid', 'trialing') "
+        "ORDER BY i.updated_at DESC LIMIT 1", (tenant_id,),
+    ).fetchone()
+    if not current or current["status"] not in {"active", "trialing"}:
+        raise HTTPException(status_code=409, detail="An active Paddle subscription is required")
+    if current["scheduled_change_action"]:
+        raise HTTPException(status_code=409, detail="Resolve the scheduled cancellation or pause before changing plans")
+    pending = conn.execute(
+        "SELECT from_plan_code, from_price_id, to_plan_code, to_price_id, effective_at, state "
+        "FROM paddle_plan_changes WHERE tenant_id = %s", (tenant_id,),
+    ).fetchone()
+    if pending and pending["state"] in {"preparing", "pending"}:
+        raise HTTPException(status_code=409, detail="Cancel the scheduled downgrade before changing plans again")
+    try:
+        _, interval = price_details(current["price_id"])
+        kind = change_kind(current["plan_code"], target)
+        new_price = target_price(target, interval)
+        mode = billing_mode(kind, current["status"])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    end = current["period_end"]
+    if not end or end <= datetime.now(timezone.utc) + timedelta(minutes=30):
+        raise HTTPException(status_code=409, detail="Current billing period is unavailable; refresh your subscription")
+    return {**current, "kind": kind, "interval": interval, "target": target,
+            "target_price": new_price, "mode": mode}
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/paddle/plan-change/preview")
+def preview_paddle_plan_change(
+    tenant_id: str, details: PlanChangeRequest,
+    _: None = Depends(require_internal_token), conn: Any = Depends(get_connection),
+) -> dict[str, Any]:
+    context = _plan_change_context(conn, tenant_id, details.plan_code)
+    try:
+        totals = preview_change(context["subscription_id"], context["target_price"], context["mode"])
+    except Exception as exc:
+        logger.warning("Paddle plan preview failed for tenant %s: %s", tenant_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle could not preview this plan change") from exc
+    return {"kind": context["kind"], "plan_code": details.plan_code,
+            "interval": context["interval"], "effective_at": (
+                context["period_end"].isoformat() if context["kind"] == "downgrade" else None),
+            **totals}
+
+
+@app.post("/v1/internal/tenants/{tenant_id}/paddle/plan-change")
+def apply_paddle_plan_change(
+    tenant_id: str, details: PlanChangeRequest,
+    _: None = Depends(require_internal_token), conn: Any = Depends(get_connection),
+) -> dict[str, Any]:
+    context = _plan_change_context(conn, tenant_id, details.plan_code)
+    if context["kind"] == "downgrade":
+        # Commit this guard before Paddle's call. Its webhook can arrive before
+        # the API response, so provisioning must already know to retain access.
+        conn.execute(
+            "INSERT INTO paddle_plan_changes (tenant_id, subscription_id, from_plan_code, from_price_id, "
+            "to_plan_code, to_price_id, effective_at, state) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'preparing') "
+            "ON CONFLICT (tenant_id) DO UPDATE SET subscription_id = EXCLUDED.subscription_id, "
+            "from_plan_code = EXCLUDED.from_plan_code, from_price_id = EXCLUDED.from_price_id, "
+            "to_plan_code = EXCLUDED.to_plan_code, to_price_id = EXCLUDED.to_price_id, "
+            "effective_at = EXCLUDED.effective_at, state = 'preparing', updated_at = NOW()",
+            (tenant_id, context["subscription_id"], context["plan_code"], context["price_id"],
+             details.plan_code, context["target_price"], context["period_end"]),
+        )
+        conn.commit()
+    try:
+        apply_change(context["subscription_id"], context["target_price"], context["mode"])
+    except ApiError as exc:
+        if context["kind"] == "downgrade":
+            conn.execute("UPDATE paddle_plan_changes SET state = 'failed', updated_at = NOW() "
+                         "WHERE tenant_id = %s AND state = 'preparing'", (tenant_id,))
+            conn.commit()
+        logger.warning("Paddle plan change failed for tenant %s: %s", tenant_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle could not change this plan; the current plan remains") from exc
+    except Exception as exc:
+        logger.warning("Paddle plan change result is uncertain for tenant %s: %s", tenant_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle change could not be confirmed; refresh your plan before retrying") from exc
+    if context["kind"] == "downgrade":
+        conn.execute("UPDATE paddle_plan_changes SET state = 'pending', updated_at = NOW() "
+                     "WHERE tenant_id = %s AND state = 'preparing'", (tenant_id,))
+    return {"kind": context["kind"], "plan_code": details.plan_code,
+            "effective_at": context["period_end"].isoformat() if context["kind"] == "downgrade" else None}
 
 
 @app.post("/v1/paddle/webhook", include_in_schema=False)

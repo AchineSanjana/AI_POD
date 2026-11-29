@@ -119,6 +119,30 @@ def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "mont
     return document
 
 
+def request_paddle_plan_change(tenant_id: str, plan_code: str, *, preview: bool) -> dict[str, Any]:
+    """Forward an owner-bound plan change to the private sandbox billing service."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
+        raise ValueError("Invalid tenant ID")
+    if plan_code not in {"starter", "growth", "scale"}:
+        raise ValueError("Choose a valid plan")
+    base_url = os.environ.get("BILLING_API_URL", "").rstrip("/")
+    token = os.environ.get("BILLING_INTERNAL_TOKEN", "")
+    if not base_url or len(token) < 32:
+        raise RuntimeError("Billing service is not configured")
+    suffix = "/preview" if preview else ""
+    response = requests.post(
+        f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/plan-change{suffix}",
+        headers={"X-Internal-Token": token}, json={"plan_code": plan_code}, timeout=30.0,
+    )
+    response.raise_for_status()
+    document = response.json()
+    if document.get("plan_code") != plan_code or document.get("kind") not in {"upgrade", "downgrade"}:
+        raise ValueError("Billing service returned an invalid plan change")
+    if not preview:
+        clear_entitlement_cache()
+    return document
+
+
 def link_business_entitlement(owner_id: str, tenant_id: str) -> None:
     """Require a registered owner package before adding a business tenant."""
     for value in (owner_id, tenant_id):

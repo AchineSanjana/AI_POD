@@ -28,6 +28,8 @@ class FakeConnection:
             return SimpleNamespace(fetchone=lambda: row)
         if "FROM paddle_checkout_intents AS i" in sql:
             return SimpleNamespace(fetchone=lambda: None)
+        if "FROM paddle_plan_changes" in sql:
+            return SimpleNamespace(fetchone=lambda: None)
         assert args == ("tenant_a", "tenant_a", date(2026, 11, 1), date(2026, 12, 1))
         return SimpleNamespace(fetchall=lambda: [
             {"metric": "recommendation_personalized", "total": 42},
@@ -72,6 +74,8 @@ def test_child_business_uses_owner_package_and_pooled_usage():
                 })
             if "FROM paddle_checkout_intents AS i" in sql:
                 return SimpleNamespace(fetchone=lambda: None)
+            if "FROM paddle_plan_changes" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
             assert args == ("owner", "owner", date(2026, 11, 1), date(2026, 12, 1))
             return SimpleNamespace(fetchall=lambda: [{"metric": "recommendation_personalized", "total": 70}])
 
@@ -79,6 +83,43 @@ def test_child_business_uses_owner_package_and_pooled_usage():
     assert snapshot["tenant_id"] == "fashion"
     assert snapshot["billing_account_id"] == "owner"
     assert snapshot["usage"]["recommendation_personalized"] == 70
+
+
+def test_pending_downgrade_keeps_access_then_reports_lower_tier(monkeypatch):
+    class PendingConnection(FakeConnection):
+        def execute(self, sql, args):
+            if "FROM tenant_entitlements" in sql:
+                return SimpleNamespace(fetchone=lambda: {
+                    "tenant_id": "tenant_a", "plan_code": "scale", "status": "active",
+                    "period_start": date(2026, 11, 1), "period_end": date(2026, 12, 1),
+                    "included_personalized": 5_000_000, "included_events": 50_000_000,
+                    "rate_limit_rpm": 3_000, "allow_overage": False,
+                    "spend_cap_usd_cents": None, "revision": 1,
+                })
+            if "FROM paddle_checkout_intents AS i" in sql:
+                return SimpleNamespace(fetchone=lambda: {
+                    "scheduled_change_action": None, "scheduled_change_at": None,
+                    "price_id": "pri_starter",
+                })
+            if "FROM paddle_plan_changes" in sql:
+                return SimpleNamespace(fetchone=lambda: {
+                    "from_plan_code": "scale", "to_plan_code": "starter",
+                    "effective_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+                    "state": "pending",
+                })
+            return super().execute(sql, args)
+
+    monkeypatch.setattr(billing, "price_details", lambda price: ("starter", "month"))
+    before = billing.get_tenant_snapshot(
+        PendingConnection(), "tenant_a", datetime(2026, 11, 15, tzinfo=timezone.utc),
+    )
+    assert before["plan_code"] == "scale"
+    assert before["pending_plan_code"] == "starter"
+    after = billing.get_tenant_snapshot(
+        PendingConnection(), "tenant_a", datetime(2026, 11, 21, tzinfo=timezone.utc),
+    )
+    assert after["plan_code"] == "starter"
+    assert after["included_personalized"] == 100_000
 
 
 def test_engine_rejects_wrong_tenant_and_bad_signature(monkeypatch):

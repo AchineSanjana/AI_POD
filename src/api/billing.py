@@ -16,6 +16,7 @@ from src.monetization.entitlements import (
     create_paddle_portal_session,
     get_entitlement,
     get_paddle_catalog,
+    request_paddle_plan_change,
 )
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 class CheckoutSelection(BaseModel):
     plan_code: str
     interval: str
+
+
+class PlanChangeSelection(BaseModel):
+    plan_code: str
 
 
 @router.get("/catalog")
@@ -92,7 +97,41 @@ def status(
         "stale": snapshot.get("stale", False),
         "scheduled_change_action": snapshot.get("scheduled_change_action"),
         "scheduled_change_at": snapshot.get("scheduled_change_at"),
+        "current_interval": snapshot.get("current_interval"),
+        "pending_plan_code": snapshot.get("pending_plan_code"),
+        "pending_effective_at": snapshot.get("pending_effective_at"),
+        "plan_change_review_needed": snapshot.get("plan_change_review_needed", False),
     }
+
+
+@router.post("/plan-change/preview")
+def preview_plan_change(
+    selection: PlanChangeSelection,
+    account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    try:
+        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=True)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code in {400, 403, 409}:
+            raise HTTPException(status_code=409, detail=exc.response.json().get("detail", "Plan change unavailable")) from exc
+        raise HTTPException(status_code=503, detail="Paddle could not preview the plan change") from exc
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/plan-change")
+def change_plan(
+    selection: PlanChangeSelection,
+    account: dict[str, Any] = Depends(get_current_account),
+) -> dict[str, Any]:
+    try:
+        return request_paddle_plan_change(account["tenant_id"], selection.plan_code, preview=False)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code in {400, 403, 409}:
+            raise HTTPException(status_code=409, detail=exc.response.json().get("detail", "Plan change unavailable")) from exc
+        raise HTTPException(status_code=503, detail="Paddle could not change the plan") from exc
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/portal-session")

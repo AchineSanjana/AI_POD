@@ -11,6 +11,8 @@ def test_billing_requires_login():
         assert client.get("/v1/billing/catalog").status_code == 401
         assert client.post("/v1/billing/checkout", json={"plan_code": "starter", "interval": "month"}).status_code == 401
         assert client.post("/v1/billing/portal-session").status_code == 401
+        assert client.post("/v1/billing/plan-change/preview", json={"plan_code": "growth"}).status_code == 401
+        assert client.post("/v1/billing/plan-change", json={"plan_code": "growth"}).status_code == 401
 
 
 def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
@@ -35,6 +37,9 @@ def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
 
     monkeypatch.setattr("src.api.billing.create_paddle_checkout", checkout)
     monkeypatch.setattr("src.api.billing.create_paddle_portal_session", portal)
+    monkeypatch.setattr("src.api.billing.request_paddle_plan_change", lambda tenant, plan, preview: (
+        seen.append((tenant, plan, preview)) or {"kind": "upgrade", "plan_code": plan}
+    ))
     try:
         with TestClient(app) as client:
             catalog = client.get("/v1/billing/catalog", headers={"x-vercel-ip-country": "GB"})
@@ -49,8 +54,14 @@ def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
             assert client.get("/v1/billing/status").json()["status"] == "trialing"
             assert client.post("/v1/billing/portal-session").json()["url"].startswith("https://")
             assert client.post("/v1/billing/portal-session?action=cancel").status_code == 200
+            assert client.post("/v1/billing/plan-change/preview", json={
+                "plan_code": "growth", "tenant_id": "attacker",
+            }).status_code == 200
+            assert client.post("/v1/billing/plan-change", json={"plan_code": "growth"}).status_code == 200
     finally:
         app.dependency_overrides.clear()
     assert seen == [("signed_in_company", "starter", "year"),
                     ("signed_in_company", "portal", "overview"),
-                    ("signed_in_company", "portal", "cancel")]
+                    ("signed_in_company", "portal", "cancel"),
+                    ("signed_in_company", "growth", True),
+                    ("signed_in_company", "growth", False)]

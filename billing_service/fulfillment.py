@@ -159,6 +159,21 @@ def _provision_if_ready(conn: Any, subscription_id: str) -> bool:
     if not start or not end or end <= start:
         return False
     plan_code = _plan_for_price(row["current_price_id"], row["checkout_price_id"], row["plan_code"])
+    pending = conn.execute(
+        "SELECT subscription_id, from_plan_code, to_plan_code, to_price_id, effective_at, state "
+        "FROM paddle_plan_changes WHERE tenant_id = %s AND state IN ('preparing', 'pending')",
+        (row["tenant_id"],),
+    ).fetchone()
+    if pending and pending["subscription_id"] == subscription_id:
+        if pending["effective_at"] > datetime.now(timezone.utc):
+            plan_code = pending["from_plan_code"]
+        elif row["current_price_id"] == pending["to_price_id"]:
+            plan_code = pending["to_plan_code"]
+            conn.execute(
+                "UPDATE paddle_plan_changes SET state = 'effective', updated_at = NOW() "
+                "WHERE tenant_id = %s AND state IN ('preparing', 'pending')",
+                (row["tenant_id"],),
+            )
     personalized, events, rpm = PLAN_LIMITS[plan_code]
     conn.execute(
         "INSERT INTO tenant_entitlements (tenant_id, plan_code, status, period_start, period_end, "
