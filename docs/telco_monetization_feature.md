@@ -1,10 +1,10 @@
 # Three tier monetization feature branch
 
 Branch: `feature/telco-paddle-monetization`. This branch starts at `main` and
-includes the earlier Starter, Pro, and Advanced implementation through commit
-`1bc4905`. It does not include the later Enterprise implementation. The Mobitel
-page at `/telco` is a storefront demonstration of the recommendation engine.
-Companies create an AI-POD account and buy AI-POD capacity at `/portal`.
+includes Starter, Pro, and Advanced billing alongside the team's React frontend.
+There is no Enterprise tier. The Mobitel page at `/telco` is a storefront
+demonstration of the recommendation engine. Companies use the existing AI-POD
+signup and login pages, then choose a plan at `/dashboard/plans`.
 
 ## Local sandbox stack
 
@@ -16,14 +16,16 @@ Its ignored `.env.paddle-feature.local` holds this stack's webhook secret.
 docker compose -p aipod_telco_monetization --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml --profile tunnel up -d --build
 ```
 
-Open `http://127.0.0.1:8081/portal` to create an account, sign in, compare the
-three localized prices, and start a Paddle sandbox checkout. The Mobitel demo
-is at `http://127.0.0.1:8081/telco`.
+Open `http://127.0.0.1:8081/signup` to create an account, then sign in and open
+`http://127.0.0.1:8081/dashboard/plans`. The page previews localized monthly
+and annual prices and opens Paddle sandbox checkout. The Mobitel demo is at
+`http://127.0.0.1:8081/telco`.
 
 The Paddle sandbox catalog has a seven day trial on each paid price. Use test
 card `4242 4242 4242 4242`, any future expiry, and any valid CVC. Access is
-granted only after a signed webhook updates the subscription, then the account
-calls **Check payment status**. No live payment is taken.
+granted only after a signed webhook updates the subscription. The success route
+is `/welcome`; the Plans page can refresh the mirrored package status. No live
+payment is taken.
 
 ## Public tunnel
 

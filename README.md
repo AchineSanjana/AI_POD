@@ -133,27 +133,12 @@ python scripts/generate_evaluation_results.py --tenant_id movielens_demo
 
 ## Multi-Tenant API Serving
 
-For database-backed signup and login, set `ACCOUNT_DATABASE_URL` before starting
-the API. A local example is `sqlite:///config/accounts.sqlite3`; deployed API
-replicas should share a PostgreSQL database via a `postgresql://...` URL. The
-database creates an `accounts` table with unique email and tenant IDs. Apply
-`infrastructure/accounts.sql` to PostgreSQL before deployment. Accounts
-already stored in `config/accounts.local.yaml` or AWS SSM are not migrated
-automatically. Run `python -m scripts.migrate_accounts_to_database` with the
-destination `ACCOUNT_DATABASE_URL` set before switching an existing deployment.
-Keep `JWT_SECRET_KEY` identical across replicas and set it to a unique value of at
-least 32 bytes in production. Signup uses bcrypt, login returns a one-hour
-session JWT, and `/v1/accounts/me` checks that token against the current account.
-Set `MONETIZATION_KEY_GATING=true` to withhold API keys until a billing grant is
-activated. This does not enable payments or hard quotas by itself.
-
-PowerShell local example:
-
-```powershell
-$env:ACCOUNT_DATABASE_URL = "sqlite:///config/accounts.sqlite3"
-$env:MONETIZATION_KEY_GATING = "true"
-venv\Scripts\python.exe -m uvicorn src.api.app:app --host 127.0.0.1 --port 8000
-```
+The React frontend in `frontend/` uses the existing company signup and login
+API. Set a unique `JWT_SECRET_KEY` of at least 32 bytes in production. The
+Paddle sandbox feature adds authenticated `/v1/billing/*` routes and a
+**Plans & Billing** screen at `/dashboard/plans`; it does not replace the
+existing account flow. See `docs/telco_monetization_feature.md` for the
+isolated sandbox stack and checkout instructions.
 
 Start the FastAPI serving service:
 
@@ -161,9 +146,12 @@ Start the FastAPI serving service:
 uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Open the first-party [customer portal](http://localhost:8000/portal) at `/portal`. It supports company signup and login, isolated business workspaces, named API keys per business, CSV upload and model training, integration examples, and pooled account usage. Optional package mode (`MONETIZATION_KEY_GATING=true`) withholds keys at signup and issues them after a signed free-trial grant from the billing service; expired packages block engine calls without deleting the company account or keys. This mode is off by default until billing deployment, verification, and shared quota checks are complete. Live checkout remains unavailable. For a temporary Paddle Sandbox URL without AWS, follow `docs/paddle_sandbox_local.md`. See `docs/customer_portal_build_prompt.md` for the design brief, `docs/monetization_plan.md` for launch gates, and `docs/multi_business_monetization.md` for workspace and key behavior.
-
-Recent views, clicks, cart actions, and purchases can adjust the **next** recommendation response for the same browser session without retraining the model. The browser SDK sends its session ID automatically. Local mode keeps recent activity in process memory; production requires a shared DynamoDB table and an explicit enable flag. See `docs/realtime_personalization.md` for the request flow and deployment settings.
+Open the React application at the API origin after building the frontend, or
+run Vite from `frontend/` during development. The billing service verifies
+Paddle webhooks and mirrors subscription state. A checkout browser redirect
+does not grant package access. Optional `BILLING_ACCESS_ENFORCEMENT=true`
+returns recommendation fallback for tenants without an active or trialing
+package; leave it disabled until all existing tenants have a billing policy.
 
 ### Recommendation Request (X-API-Key Authentication)
 API keys in `config/config.yaml` route requests automatically to their tenant's trained model with complete catalog isolation:

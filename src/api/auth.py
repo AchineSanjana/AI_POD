@@ -8,8 +8,6 @@ restricting public keys server-side strictly to POST /v1/track and GET /v1/recom
 from __future__ import annotations
 
 import os
-import time
-from threading import Lock
 from typing import Any
 
 from fastapi import Header, HTTPException, Request
@@ -21,9 +19,6 @@ TENANT_AUTH_MAPPING: dict[str, str] = {}
 
 # In-memory mapping of api_key -> key record dict
 TENANT_KEY_RECORDS: dict[str, dict[str, Any]] = {}
-_AUTH_LAST_REFRESH = 0.0
-_AUTH_REFRESH_LOCK = Lock()
-_DEPLOYED_AUTH_REFRESH_SECONDS = 15
 
 # Endpoints and HTTP methods permitted for public API keys (exact match)
 PUBLIC_KEY_ALLOWED_ACTIONS: set[tuple[str, str]] = {
@@ -33,11 +28,25 @@ PUBLIC_KEY_ALLOWED_ACTIONS: set[tuple[str, str]] = {
     ("GET", "/recommendations"),
 }
 
-# Path prefixes also permitted for public API keys (covers /{customer_id} SDK variant)
+# Path prefixes also permitted for public API keys (covers /{customer_id} and /similar/{product_id} variants)
 PUBLIC_KEY_ALLOWED_PREFIXES: list[tuple[str, str]] = [
     ("GET", "/v1/recommendations/"),
     ("GET", "/recommendations/"),
 ]
+
+
+def is_real_tenant(tenant_id: str) -> bool:
+    """Check if a tenant is a real / production-like tenant vs throwaway test tenant.
+
+    Tenants starting with test prefixes ('e2e_', 'test_', 'tenant_', 'bench_', 'mock_', 'tmp_')
+    are test-scoped. System tenants like 'telco_default', 'fixture_ecommerce', 'movielens_demo'
+    and customer-onboarded tenants are real tenants.
+    """
+    t = str(tenant_id).strip().lower()
+    test_prefixes = ("e2e_", "test_", "tenant_", "bench_", "mock_", "tmp_")
+    if any(t.startswith(prefix) for prefix in test_prefixes):
+        return False
+    return True
 
 
 def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
@@ -68,10 +77,8 @@ def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
     return False
 
 
-
 def load_tenant_auth(config: dict[str, Any] | None = None) -> dict[str, str]:
     """Load tenants_auth records and mapping into in-memory lookup structures."""
-    global _AUTH_LAST_REFRESH
     if config is None:
         try:
             config = load_config()
@@ -85,23 +92,11 @@ def load_tenant_auth(config: dict[str, Any] | None = None) -> dict[str, str]:
     mapping = {k: rec["tenant_id"] for k, rec in records.items()}
     TENANT_AUTH_MAPPING.clear()
     TENANT_AUTH_MAPPING.update(mapping)
-    _AUTH_LAST_REFRESH = time.monotonic()
     return TENANT_AUTH_MAPPING
 
 
 # Auto-load on import
 load_tenant_auth()
-
-
-def _demo_keys_allowed() -> bool:
-    """Never infer predictable demo credentials in production or S3 mode."""
-    if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
-        return False
-    if os.environ.get("AI_POD_ENV", "").lower() == "production":
-        return False
-    if os.environ.get("STORAGE_BACKEND", "").lower() == "s3":
-        return False
-    return os.environ.get("ALLOW_DEMO_KEYS", "true").lower() in {"1", "true", "yes"}
 
 
 def get_key_record(api_key: str | None) -> dict[str, Any] | None:
@@ -112,16 +107,13 @@ def get_key_record(api_key: str | None) -> dict[str, Any] | None:
     if not api_key:
         return None
 
-    if api_key.endswith("-xxxx") and not _demo_keys_allowed():
+    # CRITICAL SECURITY: Never allow mock/test wildcard keys in production environments
+    is_prod = os.environ.get("ENV", "").lower() in (
+        "production",
+        "prod",
+    ) or os.environ.get("AI_POD_ENV", "").lower() in ("production", "prod")
+    if is_prod and api_key.endswith("-xxxx"):
         return None
-
-    # A key removed by rotation on another replica must not remain valid for
-    # the lifetime of this process. Refresh the shared AWS registry regularly.
-    if os.environ.get("STORAGE_BACKEND", "").strip().lower() == "s3":
-        if time.monotonic() - _AUTH_LAST_REFRESH >= _DEPLOYED_AUTH_REFRESH_SECONDS:
-            with _AUTH_REFRESH_LOCK:
-                if time.monotonic() - _AUTH_LAST_REFRESH >= _DEPLOYED_AUTH_REFRESH_SECONDS:
-                    load_tenant_auth()
 
     if api_key in TENANT_KEY_RECORDS:
         return TENANT_KEY_RECORDS[api_key]
@@ -146,20 +138,54 @@ def get_key_record(api_key: str | None) -> dict[str, Any] | None:
         TENANT_KEY_RECORDS[api_key] = rec
         return rec
 
-    # Auto-generation fallback is strictly for local demos and test fixtures.
-    if not _demo_keys_allowed():
+    # Auto-generation fallback for demo/test tenants in config['tenants'] or discoverable tenants
+    # CRITICAL SECURITY: Never allow mock/test wildcard keys in production environments
+    is_prod = os.environ.get("ENV", "").lower() in (
+        "production",
+        "prod",
+    ) or os.environ.get("AI_POD_ENV", "").lower() in ("production", "prod")
+    if is_prod:
         return None
 
-    # Auto-generation fallback for demo/test tenants in config['tenants'] or discoverable tenants
     try:
         cfg = load_config()
-        tenants = set(cfg.get("tenants", {}).keys()) if isinstance(cfg.get("tenants"), dict) else set()
-        tenants.update(["telco_default", "fresh_cart_co", "thread_co", "online_retail", "movielens_demo", "movielens_small", "fixture_ecommerce"])
+        tenants = (
+            set(cfg.get("tenants", {}).keys())
+            if isinstance(cfg.get("tenants"), dict)
+            else set()
+        )
+        tenants.update(
+            [
+                "admin",
+                "telco_default",
+                "fresh_cart_co",
+                "thread_co",
+                "online_retail",
+                "movielens_demo",
+                "movielens_small",
+                "fixture_ecommerce",
+            ]
+        )
         if api_key in ("sk-ecommerce-xxxx", "pk-ecommerce-xxxx"):
             k_type = "public" if api_key.startswith("pk-") else "private"
-            rec = {"tenant_id": "fixture_ecommerce", "key_type": k_type, "created_at": None}
+            rec = {
+                "tenant_id": "fixture_ecommerce",
+                "key_type": k_type,
+                "created_at": None,
+            }
             TENANT_KEY_RECORDS[api_key] = rec
             TENANT_AUTH_MAPPING[api_key] = "fixture_ecommerce"
+            return rec
+
+        if api_key in ("sk-movielens-xxxx", "pk-movielens-xxxx"):
+            k_type = "public" if api_key.startswith("pk-") else "private"
+            rec = {
+                "tenant_id": "movielens_demo",
+                "key_type": k_type,
+                "created_at": None,
+            }
+            TENANT_KEY_RECORDS[api_key] = rec
+            TENANT_AUTH_MAPPING[api_key] = "movielens_demo"
             return rec
 
         for t in tenants:
@@ -175,13 +201,23 @@ def get_key_record(api_key: str | None) -> dict[str, Any] | None:
                 return rec
 
         # Generic pattern check: pk-<tenant_id>-xxxx or sk-<tenant_id>-xxxx (supports both hyphens and underscores)
-        if (api_key.startswith("pk-") or api_key.startswith("sk-")) and api_key.endswith("-xxxx"):
+        if (
+            api_key.startswith("pk-") or api_key.startswith("sk-")
+        ) and api_key.endswith("-xxxx"):
             raw_t = api_key[3:-5]
             t = raw_t.replace("-", "_")
             if raw_t in tenants or t in tenants or (raw_t == "telco" or t == "telco"):
-                resolved_tenant = "telco_default" if (raw_t == "telco" or t == "telco") else (raw_t if raw_t in tenants else t)
+                resolved_tenant = (
+                    "telco_default"
+                    if (raw_t == "telco" or t == "telco")
+                    else (raw_t if raw_t in tenants else t)
+                )
                 k_type = "public" if api_key.startswith("pk-") else "private"
-                rec = {"tenant_id": resolved_tenant, "key_type": k_type, "created_at": None}
+                rec = {
+                    "tenant_id": resolved_tenant,
+                    "key_type": k_type,
+                    "created_at": None,
+                }
                 TENANT_KEY_RECORDS[api_key] = rec
                 TENANT_AUTH_MAPPING[api_key] = resolved_tenant
                 return rec
@@ -220,7 +256,7 @@ def get_current_tenant(
     if not record:
         raise HTTPException(
             status_code=401,
-            detail="Invalid API Key",
+            detail=f"Invalid API Key: '{x_api_key}'",
         )
 
     # Server-side restriction check for public keys
@@ -234,13 +270,22 @@ def get_current_tenant(
                 ),
             )
 
-    if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
-        from src.monetization.access import personalization_allowed
-
-        status_paths = {"/v1/onboard/status", "/onboarding/status"}
-        if request is None or request.url.path.rstrip("/") not in status_paths:
-            if not personalization_allowed(record["tenant_id"]):
-                raise HTTPException(status_code=403, detail="Company package is inactive or expired")
+    # Prevent demo alias keys (*-xxxx) from calling catalogue write endpoints for real tenants
+    if x_api_key.strip().endswith("-xxxx") and request is not None:
+        norm_method = (request.method or "").upper()
+        norm_path = request.url.path or ""
+        if norm_method in ("POST", "PATCH", "DELETE") and (
+            norm_path.startswith("/v1/catalog") or norm_path.startswith("/catalog")
+        ):
+            if is_real_tenant(record["tenant_id"]):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"Forbidden: Demo alias key '{x_api_key.strip()}' cannot perform catalogue write "
+                        f"operations ({norm_method} {norm_path}) for real tenant '{record['tenant_id']}'. "
+                        "Use a real private API key or session token."
+                    ),
+                )
 
     return record["tenant_id"]
 
@@ -264,7 +309,7 @@ def get_public_key_tenant(
     if not record:
         raise HTTPException(
             status_code=401,
-            detail="Invalid API Key",
+            detail=f"Invalid API Key: '{x_api_key}'",
         )
 
     if record.get("key_type") != "public":
@@ -275,3 +320,116 @@ def get_public_key_tenant(
 
     return record["tenant_id"]
 
+
+def get_tenant_for_admin_action(
+    request: Request = None,  # type: ignore[assignment]
+    x_api_key: str | None = Header(None, alias="X-API-Key"),
+    authorization: str | None = Header(None, alias="Authorization"),
+    x_session_token: str | None = Header(None, alias="X-Session-Token"),
+) -> str:
+    """FastAPI dependency for administrative and onboarding actions.
+
+    Accepts EITHER:
+    1. A private 'sk-' X-API-Key (public 'pk-' keys are strictly forbidden with 403).
+    2. A valid session JWT (via Authorization: Bearer <token> or X-Session-Token).
+       Rejects MFA challenge tickets with 401. If ENFORCE_EMAIL_VERIFICATION is enabled,
+       unverified accounts receive 403 Forbidden.
+
+    In all cases, tenant_id is derived strictly from the authenticated credentials,
+    never from request parameters.
+    """
+    # 1. Inspect X-API-Key if provided
+    if x_api_key and x_api_key.strip():
+        clean_key = x_api_key.strip()
+        record = get_key_record(clean_key)
+        if not record:
+            raise HTTPException(
+                status_code=401,
+                detail=f"Invalid API Key: '{clean_key}'",
+            )
+        if record.get("key_type") == "public" or clean_key.startswith("pk-"):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Forbidden: Public API keys (pk-...) cannot perform administrative or "
+                    "onboarding actions. Use a private API key (sk-...) or session token."
+                ),
+            )
+
+        resolved_tenant = record["tenant_id"]
+
+        # Prevent demo alias keys (*-xxxx) from calling catalogue write endpoints for real tenants
+        if clean_key.endswith("-xxxx") and request is not None:
+            norm_method = (request.method or "").upper()
+            norm_path = request.url.path or ""
+            if norm_method in ("POST", "PATCH", "DELETE") and (
+                norm_path.startswith("/v1/catalog") or norm_path.startswith("/catalog")
+            ):
+                if is_real_tenant(resolved_tenant):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            f"Forbidden: Demo alias key '{clean_key}' cannot perform catalogue write "
+                            f"operations ({norm_method} {norm_path}) for real tenant '{resolved_tenant}'. "
+                            "Use a real private API key or session token."
+                        ),
+                    )
+
+        return resolved_tenant
+
+    # 2. Inspect session JWT (Authorization: Bearer <token> or X-Session-Token)
+    token: str | None = None
+    if authorization:
+        parts = authorization.strip().split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1]
+        elif len(parts) == 1:
+            token = parts[0]
+    if not token and x_session_token:
+        token = x_session_token.strip()
+
+    if token:
+        from src.accounts.session import verify_session_token
+        from src.accounts.storage import get_account_by_id
+
+        payload = verify_session_token(token)
+        account_id = payload.get("account_id") or payload.get("sub")
+        if not account_id:
+            raise HTTPException(
+                status_code=401,
+                detail="Malformed session token payload",
+            )
+
+        account_record = get_account_by_id(account_id)
+        if not account_record:
+            raise HTTPException(
+                status_code=401,
+                detail="Account not found or inactive",
+            )
+
+        # Enforce email verification if configured
+        enforce_email = os.environ.get(
+            "ENFORCE_EMAIL_VERIFICATION", "false"
+        ).strip().lower() in ("true", "1", "yes")
+        if enforce_email and not account_record.get("email_verified", False):
+            raise HTTPException(
+                status_code=403,
+                detail="Email has not been verified. Please verify your email before performing this action.",
+            )
+
+        tenant_id = account_record.get("tenant_id")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=401,
+                detail="Account is not associated with any tenant",
+            )
+        return str(tenant_id)
+
+    # 3. Neither X-API-Key nor session token provided
+    raise HTTPException(
+        status_code=401,
+        detail=(
+            "Authentication required. Provide a private 'X-API-Key' (sk-...) or "
+            "'Authorization: Bearer <session_token>'."
+        ),
+    )

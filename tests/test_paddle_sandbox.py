@@ -9,6 +9,8 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from billing_service.app import app, create_paddle_checkout
@@ -117,6 +119,24 @@ def test_checkout_uses_server_selected_price(monkeypatch):
     yearly = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter", interval="year"), None, db)
     assert yearly["price_id"] == YEAR_PRICE_ID
     assert [tier["name"] for tier in catalog_config()["tiers"]] == ["Starter", "Pro", "Advanced"]
+
+
+def test_checkout_rejects_existing_paddle_trial(monkeypatch):
+    monkeypatch.setenv("PADDLE_ENV", "sandbox")
+    monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
+    for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_MONTH_PRICE_ID", "pri_" + monthly * 26)
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_YEAR_PRICE_ID", "pri_" + yearly * 26)
+
+    class ExistingTrial(BillingConnection):
+        def fetchone(self):
+            if "SELECT plan_code, status FROM tenant_entitlements" in self.sql:
+                return {"plan_code": "starter", "status": "trialing"}
+            return super().fetchone()
+
+    with pytest.raises(HTTPException) as error:
+        create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="growth"), None, ExistingTrial())
+    assert error.value.status_code == 409
 
 
 def test_catalog_requires_explicit_sandbox_environment(monkeypatch):

@@ -1,3 +1,10 @@
+FROM node:24-alpine AS frontend-build
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 # Use official Python 3.11 slim image
 FROM python:3.11-slim
 
@@ -26,6 +33,7 @@ COPY config/ ./config/
 COPY scripts/ ./scripts/
 COPY static/ ./static/
 COPY demo/ ./demo/
+COPY --from=frontend-build /frontend/dist/ ./frontend/dist/
 
 # Expose API port
 EXPOSE 8000

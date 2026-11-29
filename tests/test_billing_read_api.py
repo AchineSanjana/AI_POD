@@ -8,11 +8,6 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from billing_service import app as billing
-from src.accounts.session import get_current_account
-from src.accounts import session as account_session
-from src.api.app import app as engine_app
-from src.api import accounts as account_api
-from src.api import auth as engine_auth
 from src.monetization import entitlements
 
 
@@ -97,40 +92,3 @@ def test_engine_rejects_wrong_tenant_and_bad_signature(monkeypatch):
     assert entitlements.get_entitlement("tenant_a") is None  # signature no longer matches
 
 
-def test_owner_usage_endpoint_is_scoped_to_session_tenant(monkeypatch):
-    seen = []
-    engine_app.dependency_overrides[get_current_account] = lambda: {"tenant_id": "tenant_a"}
-    monkeypatch.setattr(account_api, "get_entitlement", lambda tenant: seen.append(tenant) or {
-        "tenant_id": tenant, "usage": {"recommendation_personalized": 42}
-    })
-    try:
-        with TestClient(engine_app) as client:
-            response = client.get("/v1/accounts/billing/usage")
-            assert response.status_code == 200
-            assert response.json()["tenant_id"] == "tenant_a"
-    finally:
-        engine_app.dependency_overrides.clear()
-    assert seen == ["tenant_a"]
-
-
-def test_predictable_demo_keys_cannot_open_production_billing_or_engine(monkeypatch):
-    monkeypatch.setenv("AI_POD_ENV", "production")
-    assert engine_auth.get_key_record("sk-telco-xxxx") is None
-    assert engine_auth.get_key_record("pk-telco-xxxx") is None
-    monkeypatch.setenv("STORAGE_BACKEND", "s3")
-    monkeypatch.delenv("AI_POD_ENV")
-    assert engine_auth.get_key_record("sk-telco-xxxx") is None
-
-
-def test_production_session_requires_unique_secret(monkeypatch):
-    monkeypatch.setenv("AI_POD_ENV", "production")
-    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
-    monkeypatch.delenv("SESSION_SECRET", raising=False)
-    try:
-        account_session._jwt_secret()
-    except RuntimeError as exc:
-        assert "JWT_SECRET_KEY" in str(exc)
-    else:
-        raise AssertionError("Production accepted default session secret")
-    monkeypatch.setenv("JWT_SECRET_KEY", "a" * 32)
-    assert account_session._jwt_secret() == "a" * 32

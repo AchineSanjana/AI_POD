@@ -301,8 +301,10 @@ def create_paddle_checkout(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if conn.execute("SELECT 1 FROM billing_account_tenants WHERE tenant_id = %s", (tenant_id,)).fetchone():
         raise HTTPException(status_code=409, detail="Checkout belongs to the company account")
-    existing = conn.execute("SELECT status FROM tenant_entitlements WHERE tenant_id = %s", (tenant_id,)).fetchone()
-    if existing and existing["status"] == "active":
+    existing = conn.execute(
+        "SELECT plan_code, status FROM tenant_entitlements WHERE tenant_id = %s", (tenant_id,)
+    ).fetchone()
+    if existing and existing["plan_code"] != "trial" and existing["status"] in {"active", "trialing", "past_due"}:
         raise HTTPException(status_code=409, detail="An active package already exists")
     intent_id = uuid.uuid4()
     conn.execute(

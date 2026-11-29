@@ -24,17 +24,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_JWT_SECRET = (
     "ai_pod_default_secret_key_change_in_production_min32bytes_long_key_string"
 )
+JWT_SECRET = (
+    os.environ.get("JWT_SECRET_KEY")
+    or os.environ.get("SESSION_SECRET")
+    or DEFAULT_JWT_SECRET
+)
 JWT_ALGORITHM = "HS256"
 DEFAULT_EXPIRY_SECONDS = int(os.environ.get("SESSION_EXPIRY_SECONDS", "3600"))
-
-
-def _jwt_secret() -> str:
-    secret = os.environ.get("JWT_SECRET_KEY") or os.environ.get("SESSION_SECRET") or DEFAULT_JWT_SECRET
-    deployed = (os.environ.get("AI_POD_ENV", "").lower() == "production"
-                or os.environ.get("STORAGE_BACKEND", "").lower() == "s3")
-    if deployed and (secret == DEFAULT_JWT_SECRET or len(secret.encode("utf-8")) < 32):
-        raise RuntimeError("Set a unique JWT_SECRET_KEY of at least 32 bytes for production")
-    return secret
 
 
 def create_session_token(
@@ -50,10 +46,57 @@ def create_session_token(
         "account_id": account_id,
         "tenant_id": tenant_id,
         "email": email.strip().lower(),
+        "token_type": "session",
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=expires_in)).timestamp()),
     }
-    return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def create_mfa_ticket(
+    account_id: str,
+    tenant_id: str,
+    email: str,
+    expires_in: int = 300,
+) -> str:
+    """Create a short-lived signed JWT ticket for the second-factor MFA step."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": account_id,
+        "account_id": account_id,
+        "tenant_id": tenant_id,
+        "email": email.strip().lower(),
+        "token_type": "mfa_challenge",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=expires_in)).timestamp()),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def verify_mfa_ticket(ticket: str) -> dict[str, Any]:
+    """Verify and decode a temporary MFA challenge ticket.
+
+    Raises:
+        HTTPException: If the ticket is invalid, expired, or not an MFA ticket.
+    """
+    try:
+        payload = jwt.decode(ticket, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if payload.get("token_type") != "mfa_challenge":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid MFA ticket: unexpected token type.",
+            )
+        return payload
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="MFA challenge has expired. Please restart login.",
+        )
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid MFA ticket: {exc}",
+        )
 
 
 def verify_session_token(token: str) -> dict[str, Any]:
@@ -63,17 +106,22 @@ def verify_session_token(token: str) -> dict[str, Any]:
         HTTPException: If the token is invalid, expired, or malformed.
     """
     try:
-        payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if payload.get("token_type") == "mfa_challenge":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="MFA challenge ticket cannot be used as a session token.",
+            )
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session token has expired. Please log in again.",
         )
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid session token",
+            detail=f"Invalid session token: {exc}",
         )
 
 
@@ -122,13 +170,6 @@ def get_current_account(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found or inactive",
-        )
-
-    if (payload.get("tenant_id") != account_record.get("tenant_id")
-            or payload.get("email") != str(account_record.get("email", "")).lower()):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session no longer matches this account. Please log in again.",
         )
 
     account_data = dict(account_record)

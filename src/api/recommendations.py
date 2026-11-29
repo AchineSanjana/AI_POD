@@ -4,27 +4,34 @@ Driven by CustomerSchema, ProductSchema, and tenant configuration.
 """
 
 from collections import Counter
+import csv
 import io
 import logging
-import os
+import secrets
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from src.api.auth import get_current_tenant, get_key_record
 from src.api.rate_limiter import check_rate_limit
-from src.api.schemas import RecommendationItem, RecommendationRequest, RecommendationsResponse
-from src.monetization.usage import emit_usage_event, queue_is_configured, recommendation_metric
-from src.monetization.entitlements import log_shadow_decision, shadow_is_configured
+from src.api.schemas import (
+    RecommendationItem,
+    RecommendationRequest,
+    RecommendationsResponse,
+    SampleCustomersResponse,
+    SimilarProductsResponse,
+)
+from src.catalog.active_set import get_active_catalog
 from src.monetization.access import personalization_allowed
-from src.realtime.activity import recent_activity
-from src.realtime.ranking import rerank
+from src.similarity import find_similar_products
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
+from src.telemetry import record_recommendation
 from src.utils.config import get_tenant_auth_mapping, get_tenant_config, load_config, resolve_path
 from src.utils.persistence import load_model as persistence_load_model
 
@@ -43,11 +50,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # In-memory tenant model cache: {tenant_id: loaded_model}
 MODEL_CACHE: dict[str, Any] = {}
+# Multi-worker cache tracking: {tenant_id: {"version_marker": marker, "model_path": path, "last_checked": timestamp}}
+MODEL_CACHE_METADATA: dict[str, dict[str, Any]] = {}
 
 
 def clear_model_cache() -> None:
     """Clear the in-memory tenant model cache (useful for testing)."""
     MODEL_CACHE.clear()
+    MODEL_CACHE_METADATA.clear()
 
 
 # Alias for backward compatibility
@@ -57,13 +67,39 @@ resolve_tenant_id = get_current_tenant
 def get_model_for_tenant(
     tenant_id: str, storage: StorageBackend | None = None
 ) -> Any:
-    """Retrieve tenant model from cache or load lazily from storage backend."""
-    if tenant_id in MODEL_CACHE:
-        return MODEL_CACHE[tenant_id]
+    """Retrieve tenant model from cache or load lazily from storage backend.
+
+    Maintains a 30-second TTL on the storage version marker to ensure cache
+    coherency across multiple uvicorn worker processes.
+    """
+    import time
 
     if storage is None:
         config = load_config()
         storage = get_storage_backend(config)
+
+    now = time.time()
+    meta = MODEL_CACHE_METADATA.get(tenant_id)
+
+    if tenant_id in MODEL_CACHE:
+        # Check if 30-second verification interval has passed
+        if meta is not None and (now - meta.get("last_checked", 0.0) < 30.0):
+            return MODEL_CACHE[tenant_id]
+
+        target_path = (meta.get("model_path") if meta else None) or f"models/{tenant_id}/final_model.joblib"
+        if not storage.exists(target_path) and tenant_id == "telco_default":
+            legacy_path = "models/final_model.joblib"
+            if storage.exists(legacy_path):
+                target_path = legacy_path
+
+        current_marker = storage.get_version_marker(target_path)
+        if (
+            meta is not None
+            and current_marker is not None
+            and current_marker == meta.get("version_marker")
+        ):
+            meta["last_checked"] = now
+            return MODEL_CACHE[tenant_id]
 
     model_path = f"models/{tenant_id}/final_model.joblib"
     if not storage.exists(model_path) and tenant_id == "telco_default":
@@ -72,6 +108,8 @@ def get_model_for_tenant(
             model_path = legacy_path
 
     if not storage.exists(model_path):
+        MODEL_CACHE.pop(tenant_id, None)
+        MODEL_CACHE_METADATA.pop(tenant_id, None)
         raise HTTPException(
             status_code=404,
             detail=(
@@ -81,7 +119,13 @@ def get_model_for_tenant(
         )
 
     model = persistence_load_model(model_path, storage=storage)
+    marker = storage.get_version_marker(model_path)
     MODEL_CACHE[tenant_id] = model
+    MODEL_CACHE_METADATA[tenant_id] = {
+        "version_marker": marker,
+        "model_path": model_path,
+        "last_checked": now,
+    }
     return model
 
 
@@ -141,10 +185,42 @@ def is_tenant_trained(tenant_id: str, storage: StorageBackend | None = None) -> 
     return False
 
 
+def _get_active_popular_products(
+    tenant_id: str,
+    counter: Counter[str],
+    active_set: dict[str, dict[str, Any]],
+    exclude_ids: set[str],
+    needed: int,
+) -> list[str]:
+    """Return list of active product IDs ordered by popularity, excluding exclude_ids."""
+    result: list[str] = []
+    # 1. From popularity counter among active products
+    sorted_items = sorted(counter.items(), key=lambda x: (-x[1], x[0]))
+    for pid, _ in sorted_items:
+        pid_str = str(pid).strip()
+        if pid_str in active_set and pid_str not in exclude_ids and pid_str not in result:
+            result.append(pid_str)
+            if len(result) >= needed:
+                return result
+
+    # 2. If still needed, fill from any remaining active products in active_set
+    for pid in sorted(active_set.keys()):
+        pid_str = str(pid).strip()
+        if pid_str not in exclude_ids and pid_str not in result:
+            result.append(pid_str)
+            if len(result) >= needed:
+                return result
+
+    return result
+
+
 def _get_fallback_recommendations(
-    tenant_id: str, top_n: int, storage: StorageBackend | None = None
+    tenant_id: str,
+    top_n: int,
+    storage: StorageBackend | None = None,
+    active_set: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate popularity-based fallback recommendations for an untrained tenant."""
+    """Generate popularity-based fallback recommendations for an untrained tenant or customer cold-start."""
     if storage is None:
         config = load_config()
         storage = get_storage_backend(config)
@@ -197,7 +273,41 @@ def _get_fallback_recommendations(
         except Exception:
             pass
 
-    # 4. Lookup product metadata if available
+    # Candidate over-fetch when filtering by active_set
+    candidate_k = min(100, max(top_n * 3, 10)) if active_set is not None else top_n
+    sorted_items = sorted(counter.items(), key=lambda x: (-x[1], x[0]))
+    candidate_pids = [str(pid).strip() for pid, _ in sorted_items[:candidate_k]]
+
+    if active_set is not None:
+        # Filter candidates to active catalogue items only
+        filtered_pids = [pid for pid in candidate_pids if pid in active_set]
+        if len(filtered_pids) < top_n:
+            top_up = _get_active_popular_products(
+                tenant_id=tenant_id,
+                counter=counter,
+                active_set=active_set,
+                exclude_ids=set(filtered_pids),
+                needed=top_n - len(filtered_pids),
+            )
+            filtered_pids.extend(top_up)
+
+        final_pids = filtered_pids[:top_n]
+        recommendations: list[dict[str, Any]] = []
+        for rank, pid in enumerate(final_pids, start=1):
+            info = active_set.get(pid, {})
+            recommendations.append(
+                {
+                    "rank": rank,
+                    "product_id": pid,
+                    "product_name": info.get("product_name"),
+                    "category": info.get("category"),
+                    "price": info.get("price"),
+                    "image_url": info.get("image_url"),
+                }
+            )
+        return recommendations
+
+    # 4. Backward-compatible lookup when tenant has no catalog.csv
     product_lookup = None
     prod_path = f"data/processed/{tenant_id}/products.csv"
     if storage.exists(prod_path):
@@ -212,11 +322,8 @@ def _get_fallback_recommendations(
         except Exception:
             pass
 
-    # Order most common products (break ties by product_id string for deterministic ranking)
-    sorted_items = sorted(counter.items(), key=lambda x: (-x[1], x[0]))
-    top_product_ids = [pid for pid, _ in sorted_items[:top_n]]
-
-    recommendations: list[dict[str, Any]] = []
+    top_product_ids = candidate_pids[:top_n]
+    recommendations = []
     for rank, pid in enumerate(top_product_ids, start=1):
         p_name = None
         category = None
@@ -247,26 +354,34 @@ def _get_fallback_recommendations(
 
 def _recommend_for_customer(
     tenant_id: str, customer_id: str, top_n: int, storage: StorageBackend | None = None
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool, str | None]:
     if storage is None:
         config = load_config()
         storage = get_storage_backend(config)
 
+    active_set = get_active_catalog(tenant_id, storage=storage)
+
+    if not personalization_allowed(tenant_id):
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "package_inactive"
+
     # Fallback path for untrained tenants: do not error, return most-frequently-interacted-with products
     if not is_tenant_trained(tenant_id, storage=storage):
-        return _get_fallback_recommendations(tenant_id, top_n, storage=storage), True
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "model_not_trained"
 
     try:
         customers, products = _get_model_tables(tenant_id, storage=storage)
     except Exception as exc:
         logger.warning("Could not load model tables for tenant '%s' (%s). Falling back.", tenant_id, exc)
-        return _get_fallback_recommendations(tenant_id, top_n, storage=storage), True
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "model_not_trained"
 
-    customer_ids = set(customers["customer_id"].astype(str))
+    customer_ids = (
+        set(customers["customer_id"].astype(str))
+        if (customers is not None and "customer_id" in customers.columns)
+        else set()
+    )
 
     if str(customer_id) not in customer_ids:
-        # Gracefully return popularity fallback for cold-start visitors or unknown demo customer IDs
-        return _get_fallback_recommendations(tenant_id, top_n, storage=storage), True
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "unknown_customer"
 
     customer_lookup = customers.set_index("customer_id")
     customer_row = (
@@ -276,21 +391,54 @@ def _recommend_for_customer(
     )
 
     model = get_model_for_tenant(tenant_id, storage=storage)
+    # Over-fetch candidates if active_set is active
+    candidate_k = min(100, max(top_n * 3, 10)) if active_set is not None else top_n
     try:
-        recommended_ids = model.recommend(customer_id, top_k=top_n)
+        recommended_ids = model.recommend(customer_id, top_k=candidate_k)
     except TypeError:
         try:
-            recommended_ids = model.recommend(customer_id, customer_row, top_k=top_n)
+            recommended_ids = model.recommend(customer_id, customer_row, top_k=candidate_k)
         except TypeError:
-            recommended_ids = model.recommend(customer_row, top_k=top_n)
+            recommended_ids = model.recommend(customer_row, top_k=candidate_k)
 
     if not recommended_ids:
-        return [], False
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "no_history"
 
+    if active_set is not None:
+        # Filter candidates to active catalogue products only
+        filtered_ids = [str(pid).strip() for pid in recommended_ids if str(pid).strip() in active_set]
+        if len(filtered_ids) < top_n:
+            fallback_items = _get_fallback_recommendations(
+                tenant_id, top_n=top_n, storage=storage, active_set=active_set
+            )
+            for it in fallback_items:
+                f_pid = str(it["product_id"]).strip()
+                if f_pid not in filtered_ids:
+                    filtered_ids.append(f_pid)
+                if len(filtered_ids) >= top_n:
+                    break
+
+        final_ids = filtered_ids[:top_n]
+        recommendations = []
+        for rank, pid in enumerate(final_ids, start=1):
+            info = active_set.get(pid, {})
+            recommendations.append(
+                {
+                    "rank": rank,
+                    "product_id": pid,
+                    "product_name": info.get("product_name"),
+                    "category": info.get("category"),
+                    "price": info.get("price"),
+                    "image_url": info.get("image_url"),
+                }
+            )
+        return recommendations, False, None
+
+    # Backward-compatible branch without catalog.csv
     product_lookup = products.set_index("product_id")
-    recommendations: list[dict[str, Any]] = []
+    recommendations = []
 
-    for rank, product_id in enumerate(recommended_ids, start=1):
+    for rank, product_id in enumerate(recommended_ids[:top_n], start=1):
         product_row = (
             product_lookup.loc[product_id]
             if product_id in product_lookup.index
@@ -309,55 +457,7 @@ def _recommend_for_customer(
             }
         )
 
-    return recommendations, False
-
-
-def _recommend_with_recent_activity(
-    tenant_id: str, customer_id: str, top_n: int, request: Request,
-    context_product_id: str | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Apply session and current product-page affinity without retraining."""
-    if not personalization_allowed(tenant_id):
-        if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
-            raise HTTPException(status_code=403, detail="Company package is inactive or expired")
-        return _get_fallback_recommendations(tenant_id, top_n), True
-    session_id = request.headers.get("x-session-id")
-    events = recent_activity(tenant_id, session_id, customer_id if customer_id != "guest" else None)
-    if not events and not context_product_id:
-        return _recommend_for_customer(tenant_id, customer_id, top_n)
-    base, is_fallback = _recommend_for_customer(tenant_id, customer_id, max(top_n * 5, 30))
-    catalog = None
-    try:
-        model = get_model_for_tenant(tenant_id)
-        catalog = getattr(model, "products_", None)
-    except HTTPException:
-        pass
-    if catalog is None:
-        storage = get_storage_backend(load_config())
-        catalog_path = f"data/processed/{tenant_id}/products.csv"
-        if storage.exists(catalog_path):
-            catalog = pd.read_csv(io.BytesIO(storage.read_file(catalog_path)))
-    if catalog is not None and not catalog.empty and "product_id" in catalog.columns:
-        viewed_ids = {str(item.get("product_id", "")) for item in events}
-        if context_product_id:
-            viewed_ids.add(context_product_id)
-        categories = set()
-        brands = set()
-        if "category" in catalog.columns:
-            categories = set(catalog.loc[catalog["product_id"].astype(str).isin(viewed_ids), "category"].dropna().astype(str))
-        if "brand" in catalog.columns and context_product_id:
-            brands = set(catalog.loc[catalog["product_id"].astype(str).eq(context_product_id), "brand"].dropna().astype(str))
-        if categories or brands:
-            related_mask = pd.Series(False, index=catalog.index)
-            if categories:
-                related_mask |= catalog["category"].astype(str).isin(categories)
-            if brands:
-                related_mask |= catalog["brand"].astype(str).isin(brands)
-            related = catalog[related_mask].head(250)
-            catalog = pd.concat((catalog[catalog["product_id"].astype(str).isin(viewed_ids)], related)).drop_duplicates("product_id")
-        else:
-            catalog = catalog[catalog["product_id"].astype(str).isin(viewed_ids)]
-    return rerank(base, catalog, events, top_n, context_product_id), is_fallback
+    return recommendations, False, None
 
 
 def _log_recommendation_request(request: Request, tenant_id: str, is_fallback: bool) -> None:
@@ -379,6 +479,55 @@ def _log_recommendation_request(request: Request, tenant_id: str, is_fallback: b
     )
 
 
+def _handle_recommendation(
+    tenant_id: str,
+    customer_id: str,
+    top_n: int,
+    request: Request | None = None,
+) -> dict[str, Any]:
+    """Execute recommendation scoring, log request, and record telemetry."""
+    if not customer_id or not customer_id.strip():
+        raise HTTPException(status_code=400, detail="customer_id cannot be blank")
+
+    clean_cid = customer_id.strip()
+    start_t = time.perf_counter()
+    recs, is_fallback, reason = _recommend_for_customer(tenant_id, clean_cid, top_n)
+    latency_ms = (time.perf_counter() - start_t) * 1000.0
+
+    source = "live"
+    if request is not None:
+        _log_recommendation_request(request, tenant_id, is_fallback)
+        header_src = request.headers.get("x-aipod-source") or request.headers.get("X-AIPOD-Source")
+        if header_src == "wizard-test":
+            source = "test"
+
+    recommended_pids = [
+        r["product_id"] if isinstance(r, dict) else getattr(r, "product_id", str(r))
+        for r in recs
+    ]
+    rec_id = secrets.token_hex(8)
+    record_recommendation(
+        tenant_id=tenant_id,
+        customer_id=clean_cid,
+        top_n=top_n,
+        fallback=is_fallback,
+        reason=reason,
+        latency_ms=latency_ms,
+        source=source,
+        recommended_products=recommended_pids,
+        rec_id=rec_id,
+    )
+
+    return {
+        "tenant_id": tenant_id,
+        "customer_id": clean_cid,
+        "recommendations": recs,
+        "fallback": is_fallback,
+        "reason": reason,
+        "rec_id": rec_id,
+    }
+
+
 @router.get(
     "",
     response_model=RecommendationsResponse,
@@ -386,30 +535,13 @@ def _log_recommendation_request(request: Request, tenant_id: str, is_fallback: b
     description="Retrieve personalized top-N product recommendations for a customer. The tenant is resolved from the X-API-Key header.",
 )
 def get_recommendations(
-    request: Request,
-    background_tasks: BackgroundTasks,
     customer_id: str = Query(..., description="Customer ID to score"),
     top_n: int = Query(5, ge=1, le=50, description="Number of recommendations to return (1-50)"),
-    context_product_id: str | None = Query(None, max_length=256, description="Product currently open on the detail page"),
+    request: Request = None,
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve personalized product recommendations for a customer."""
-    if not customer_id or not customer_id.strip():
-        raise HTTPException(status_code=400, detail="customer_id cannot be blank")
-
-    recs, is_fallback = _recommend_with_recent_activity(tenant_id, customer_id.strip(), top_n, request, context_product_id.strip() or None if context_product_id else None)
-    _log_recommendation_request(request, tenant_id, is_fallback)
-    metric = recommendation_metric(recs, is_fallback)
-    if queue_is_configured():
-        background_tasks.add_task(emit_usage_event, tenant_id, metric)
-    if shadow_is_configured():
-        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
-    return {
-        "tenant_id": tenant_id,
-        "customer_id": customer_id.strip(),
-        "recommendations": recs,
-        "fallback": is_fallback,
-    }
+    return _handle_recommendation(tenant_id, customer_id, top_n, request)
 
 
 @router.post(
@@ -420,27 +552,138 @@ def get_recommendations(
 )
 def create_recommendations(
     payload: RecommendationRequest,
-    request: Request,
-    background_tasks: BackgroundTasks,
+    request: Request = None,
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve recommendations using a JSON request body."""
-    if not payload.customer_id or not payload.customer_id.strip():
-        raise HTTPException(status_code=400, detail="customer_id cannot be blank")
+    return _handle_recommendation(tenant_id, payload.customer_id, payload.top_n, request)
 
-    recs, is_fallback = _recommend_with_recent_activity(tenant_id, payload.customer_id.strip(), payload.top_n, request, payload.context_product_id.strip() or None if payload.context_product_id else None)
-    _log_recommendation_request(request, tenant_id, is_fallback)
-    metric = recommendation_metric(recs, is_fallback)
-    if queue_is_configured():
-        background_tasks.add_task(emit_usage_event, tenant_id, metric)
-    if shadow_is_configured():
-        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
-    return {
-        "tenant_id": tenant_id,
-        "customer_id": payload.customer_id.strip(),
-        "recommendations": recs,
-        "fallback": is_fallback,
-    }
+
+@router.get(
+    "/sample-customers",
+    response_model=SampleCustomersResponse,
+    summary="Get sample customer IDs for tenant",
+    description="Retrieve real sample customer IDs from processed data for testing recommendations.",
+)
+def get_sample_customers(
+    limit: int = Query(10, ge=1, le=100, description="Max number of sample customer IDs to return"),
+    request: Request = None,
+    tenant_id: str = Depends(get_current_tenant),
+) -> dict[str, Any]:
+    """Retrieve sample customer IDs from processed customers.csv without reading the whole file."""
+    config = load_config()
+    storage = get_storage_backend(config)
+    proc_path = f"data/processed/{tenant_id}/customers.csv"
+    if not storage.exists(proc_path) and tenant_id == "telco_default":
+        if storage.exists("data/processed/customers.csv"):
+            proc_path = "data/processed/customers.csv"
+
+    if not storage.exists(proc_path):
+        return {"tenant_id": tenant_id, "customer_ids": []}
+
+    try:
+        # Read up to 32 KB through storage.read_file_range to avoid loading full file
+        chunk = storage.read_file_range(proc_path, start=0, length=32768)
+        if not chunk:
+            return {"tenant_id": tenant_id, "customer_ids": []}
+
+        text = chunk.decode("utf-8", errors="replace")
+
+        # If chunk hit the 32 KB buffer limit, drop the last (possibly truncated) line
+        if len(chunk) >= 32768:
+            last_nl = max(text.rfind("\n"), text.rfind("\r"))
+            if last_nl > 0:
+                text = text[:last_nl]
+
+        # Parse with standard csv.reader to correctly handle quoted fields and delimiters
+        reader = csv.reader(io.StringIO(text))
+        try:
+            header = next(reader)
+        except StopIteration:
+            return {"tenant_id": tenant_id, "customer_ids": []}
+
+        if not header:
+            return {"tenant_id": tenant_id, "customer_ids": []}
+
+        norm_header = [h.strip() for h in header]
+        col_idx = 0
+        for candidate in ("customer_id", "customerID", "customer", "id"):
+            if candidate in norm_header:
+                col_idx = norm_header.index(candidate)
+                break
+
+        sample_ids: list[str] = []
+        seen: set[str] = set()
+        for row in reader:
+            if len(row) > col_idx:
+                cid = row[col_idx].strip()
+                if cid and cid not in seen:
+                    seen.add(cid)
+                    sample_ids.append(cid)
+                    if len(sample_ids) >= limit:
+                        break
+
+        return {"tenant_id": tenant_id, "customer_ids": sample_ids}
+    except Exception as exc:
+        logger.warning("[%s] Failed to extract sample customers from %s: %s", tenant_id, proc_path, exc)
+
+    return {"tenant_id": tenant_id, "customer_ids": []}
+
+
+@router.get(
+    "/similar/{product_id}",
+    response_model=SimilarProductsResponse,
+    summary="Get similar products",
+    description=(
+        "Retrieve similar products based on category, brand, price, specifications, "
+        "and text similarity. Public (pk-) and private (sk-) API keys permitted."
+    ),
+)
+def get_similar_products(
+    product_id: str,
+    top_n: int = Query(4, ge=1, le=20, description="Number of similar products to return (1-20)"),
+    same_category: bool = Query(True, description="Restrict similar products to same category"),
+    max_price_ratio: float = Query(2.0, ge=0.0, description="Filter candidates by price ratio (0 to disable)"),
+    request: Request = None,
+    tenant_id: str = Depends(get_current_tenant),
+) -> dict[str, Any]:
+    """Retrieve similar products for a target product ID."""
+    clean_pid = (product_id or "").strip()
+    start_t = time.perf_counter()
+
+    result = find_similar_products(
+        tenant_id=tenant_id,
+        product_id=clean_pid,
+        top_n=top_n,
+        same_category=same_category,
+        max_price_ratio=max_price_ratio,
+    )
+
+    latency_ms = (time.perf_counter() - start_t) * 1000.0
+
+    source = "live"
+    if request is not None:
+        header_src = request.headers.get("x-aipod-source") or request.headers.get("X-AIPOD-Source")
+        if header_src == "wizard-test":
+            source = "test"
+
+    recommended_pids = [item["product_id"] for item in result.get("similar", [])]
+
+    record_recommendation(
+        tenant_id=tenant_id,
+        customer_id=clean_pid,
+        top_n=top_n,
+        fallback=result.get("fallback", False),
+        reason=result.get("reason"),
+        latency_ms=latency_ms,
+        source=source,
+        recommended_products=recommended_pids,
+        kind="similar",
+        target_product_id=clean_pid,
+        rec_id=result.get("rec_id"),
+    )
+
+    return result
 
 
 @router.get(
@@ -451,26 +694,9 @@ def create_recommendations(
 )
 def get_recommendations_for_customer(
     customer_id: str,
-    request: Request,
-    background_tasks: BackgroundTasks,
+    request: Request = None,
     top_n: int = Query(5, ge=1, le=50, description="Number of recommendations to return (1-50)"),
-    context_product_id: str | None = Query(None, max_length=256, description="Product currently open on the detail page"),
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
     """Retrieve personalized product recommendations for a customer specified by path."""
-    if not customer_id or not customer_id.strip():
-        raise HTTPException(status_code=400, detail="customer_id cannot be blank")
-
-    recs, is_fallback = _recommend_with_recent_activity(tenant_id, customer_id.strip(), top_n, request, context_product_id.strip() or None if context_product_id else None)
-    _log_recommendation_request(request, tenant_id, is_fallback)
-    metric = recommendation_metric(recs, is_fallback)
-    if queue_is_configured():
-        background_tasks.add_task(emit_usage_event, tenant_id, metric)
-    if shadow_is_configured():
-        background_tasks.add_task(log_shadow_decision, tenant_id, metric)
-    return {
-        "tenant_id": tenant_id,
-        "customer_id": customer_id.strip(),
-        "recommendations": recs,
-        "fallback": is_fallback,
-    }
+    return _handle_recommendation(tenant_id, customer_id, top_n, request)

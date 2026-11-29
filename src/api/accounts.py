@@ -2,8 +2,15 @@
 
 Provides:
 - POST /v1/accounts/signup: Register a company account, hash password with bcrypt,
-  and generate a unique tenant_id.
-- POST /v1/accounts/login: Authenticate company account and issue session JWT.
+  generate a unique tenant_id, and issue verification code.
+- POST /v1/accounts/verify-email: Verify account email with 6-digit code or token.
+- POST /v1/accounts/resend-verification: Resend verification code.
+- POST /v1/accounts/login: Authenticate company account, enforce lockout protection,
+  check email verification, and issue session JWT or MFA challenge ticket.
+- POST /v1/accounts/login/mfa: Complete 2FA login with TOTP or backup code.
+- POST /v1/accounts/mfa/setup: Generate TOTP secret and otpauth URI.
+- POST /v1/accounts/mfa/enable: Activate TOTP MFA and generate backup codes.
+- POST /v1/accounts/mfa/disable: Disable TOTP MFA.
 - GET /v1/accounts/me: Retrieve public account profile (authenticated by session token).
 - POST /v1/accounts/keys/regenerate: Invalidate existing keys and issue fresh pair.
 """
@@ -12,34 +19,35 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from src.accounts.service import (
     AccountError,
+    AccountLockedError,
     AuthenticationFailedError,
     DuplicateEmailError,
+    EmailNotVerifiedError,
     InvalidCompanyNameError,
     InvalidEmailError,
+    InvalidMfaCodeError,
     WeakPasswordError,
+    disable_account_mfa,
+    enable_account_mfa,
     get_account_me_profile,
     login_company_account,
+    login_mfa_verify,
     regenerate_account_keys,
+    resend_email_verification,
+    setup_account_mfa,
     signup_company_account,
-    package_key_gating_enabled,
-    account_businesses,
-    create_business,
-    require_owned_business,
+    verify_email_for_account,
 )
 from src.accounts.session import get_current_account
-from src.accounts.storage import get_account_by_id
-from src.monetization.access import personalization_allowed
-from src.monetization.entitlements import get_entitlement, activate_trial_entitlement, create_paddle_checkout, create_paddle_portal_session, get_paddle_catalog
-from src.utils.key_manager import get_tenant_public_key, issue_tenant_keys, issue_business_key, list_business_keys, revoke_business_key
-from src.api.rate_limiter import check_ip_rate_limit
+from src.accounts.verification import RECENT_VERIFICATION_EMAILS
+from src.api.rate_limiter import EMAIL_RESEND_RATE_LIMITER, check_ip_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -47,17 +55,6 @@ router = APIRouter(
     prefix="/accounts",
     tags=["accounts"],
 )
-
-
-@router.get("/billing/usage", summary="View this company's observed billing usage")
-def get_billing_usage(
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    """Return only the authenticated account's tenant snapshot."""
-    snapshot = get_entitlement(current_account["tenant_id"])
-    if snapshot is None:
-        raise HTTPException(status_code=503, detail="Billing usage is unavailable")
-    return snapshot
 
 
 class AccountSignupRequest(BaseModel):
@@ -72,13 +69,7 @@ class AccountSignupResponse(BaseModel):
     """Public representation of a created company account.
 
     Never contains password or password hash.
-    In package mode, keys are absent until trial or paid-package activation.
-
-    CRITICAL SECURITY NOTICE:
-    The private key is disclosed in plaintext once when it is issued.
-    It will never be displayed or retrievable in plaintext again through a
-    customer API endpoint. The frontend UI must present this
-    key to the user with a prompt to copy and securely save it immediately.
+    Contains both private (sk-...) and public (pk-...) API keys.
     """
 
     account_id: str = Field(..., description="Unique account ID (e.g. acc_8f2k1x)")
@@ -87,16 +78,22 @@ class AccountSignupResponse(BaseModel):
     email: str = Field(..., description="Contact email")
     created_at: str = Field(..., description="ISO-8601 creation timestamp")
     email_verified: bool = Field(False, description="Verification status of the email")
-    private_key: str | None = Field(
+    verification_sent: bool = Field(
+        True, description="Whether email verification code was sent"
+    )
+    email_dispatched: bool = Field(
+        False, description="Whether verification email was delivered via SMTP"
+    )
+    private_key: str = Field(
         ...,
         description=(
-            "Private API key (sk-...) when issued. Disclosed strictly once; "
+            "Private API key (sk-...). Disclosed strictly once upon signup; "
             "not retrievable in plaintext again."
         ),
     )
-    public_key: str | None = Field(
+    public_key: str = Field(
         ...,
-        description="Public API key (pk-...) when issued for an activated package.",
+        description="Public API key (pk-...). Permitted for client-side SDK tracking.",
     )
     note: str = Field(
         default=(
@@ -114,6 +111,43 @@ class AccountSignupResponse(BaseModel):
     )
 
 
+class VerifyEmailRequest(BaseModel):
+    """Payload to verify an email address."""
+
+    email: str = Field(..., description="Account email address")
+    code: str = Field(..., description="6-digit verification code or token")
+
+
+class VerifyEmailResponse(BaseModel):
+    """Response returned upon email verification."""
+
+    account_id: str = Field(..., description="Account identifier")
+    tenant_id: str = Field(..., description="Tenant identifier")
+    email: str = Field(..., description="Verified email address")
+    email_verified: bool = Field(..., description="Verification status")
+    already_verified: bool = Field(
+        False, description="Whether email was already verified"
+    )
+    message: str = Field("Email successfully verified.", description="Status message")
+
+
+class ResendVerificationRequest(BaseModel):
+    """Payload to request resending verification code."""
+
+    email: str = Field(..., description="Account email address")
+
+
+class ResendVerificationResponse(BaseModel):
+    """Response returned upon resending verification code."""
+
+    email: str = Field(..., description="Account email address")
+    verification_sent: bool = Field(..., description="Dispatch status")
+    email_dispatched: bool = Field(
+        False, description="Whether verification email was delivered via SMTP"
+    )
+    message: str = Field(..., description="Status message")
+
+
 class AccountLoginRequest(BaseModel):
     """Payload for company account login."""
 
@@ -122,116 +156,107 @@ class AccountLoginRequest(BaseModel):
 
 
 class AccountLoginResponse(BaseModel):
-    """Session authentication token response."""
+    """Session authentication token response or MFA challenge ticket."""
 
-    access_token: str = Field(..., description="Short-lived JWT session token")
-    session_token: str = Field(..., description="Short-lived JWT session token")
+    access_token: str | None = Field(None, description="Short-lived JWT session token")
+    session_token: str | None = Field(None, description="Short-lived JWT session token")
     token_type: str = Field(default="bearer", description="Token type")
     expires_in: int = Field(..., description="Token validity in seconds")
     account_id: str = Field(..., description="Account identifier")
     tenant_id: str = Field(..., description="Associated tenant identifier")
+    mfa_required: bool = Field(
+        default=False, description="Whether 2FA code is required"
+    )
+    mfa_ticket: str | None = Field(
+        default=None, description="Temporary ticket for 2FA challenge"
+    )
+
+
+class MfaLoginRequest(BaseModel):
+    """Payload for completing two-factor login."""
+
+    mfa_ticket: str = Field(
+        ..., description="Temporary challenge ticket issued by /v1/accounts/login"
+    )
+    code: str = Field(..., description="6-digit TOTP code or backup recovery code")
+
+
+class MfaSetupResponse(BaseModel):
+    """Response containing MFA secret and QR / URI information."""
+
+    account_id: str = Field(..., description="Account identifier")
+    secret: str = Field(..., description="Base32 TOTP secret key")
+    otpauth_url: str = Field(
+        ..., description="Standard otpauth:// URI for authenticator apps"
+    )
+
+
+class MfaEnableRequest(BaseModel):
+    """Payload to confirm TOTP code and enable MFA."""
+
+    code: str = Field(..., description="6-digit TOTP code from authenticator app")
+
+
+class MfaEnableResponse(BaseModel):
+    """Response returned when MFA is successfully activated."""
+
+    account_id: str = Field(..., description="Account identifier")
+    status: str = Field("mfa_enabled", description="MFA status")
+    mfa_enabled: bool = Field(True, description="Whether MFA is enabled")
+    backup_codes: list[str] = Field(..., description="Single-use backup recovery codes")
+    warning: str = Field(..., description="Advisory regarding backup recovery codes")
+
+
+class MfaDisableRequest(BaseModel):
+    """Payload to disable MFA."""
+
+    password: str = Field(..., description="Account password")
+    code: str = Field(
+        ..., description="Current 6-digit TOTP code or backup recovery code"
+    )
+
+
+class MfaDisableResponse(BaseModel):
+    """Response returned when MFA is disabled."""
+
+    account_id: str = Field(..., description="Account identifier")
+    status: str = Field("mfa_disabled", description="MFA status")
+    mfa_enabled: bool = Field(False, description="Whether MFA is enabled")
 
 
 class AccountMeResponse(BaseModel):
-    """Public account profile representation.
-
-    CRITICAL SECURITY NOTICE:
-    Returns company_name, tenant_id, and public_key ONLY.
-    Never returns private_key or password.
-    """
+    """Public account profile representation."""
 
     company_name: str = Field(..., description="Display or trading name of the company")
     tenant_id: str = Field(..., description="Associated tenant identifier")
-    public_key: str | None = Field(
+    public_key: str = Field(
         ...,
         description="Public API key (pk-...). Permitted for client-side SDK tracking.",
     )
-    businesses: list[dict[str, str]] = Field(default_factory=list)
-
-
-class BusinessCreateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
-
-
-class KeyCreateRequest(BaseModel):
-    label: str = Field(..., min_length=1, max_length=80)
-    key_type: str = Field(..., pattern="^(public|private)$")
-
-
-@router.get("/businesses", summary="List isolated business workspaces")
-def list_businesses(current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
-    record = get_account_by_id(current_account["account_id"])
-    if not record:
-        raise HTTPException(status_code=404, detail="Account not found")
-    return {"businesses": [{**b, "public_key": get_tenant_public_key(b["tenant_id"])}
-                           for b in account_businesses(record)],
-            "billing_account_id": record["tenant_id"]}
-
-
-@router.post("/businesses", status_code=201, summary="Create an isolated business workspace")
-def add_business(payload: BusinessCreateRequest,
-                 current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, str]:
-    try:
-        return create_business(current_account["account_id"], payload.name)
-    except (AccountError, InvalidCompanyNameError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.warning("Could not provision business workspace: %s", exc)
-        raise HTTPException(status_code=503, detail="Business provisioning is unavailable") from exc
-
-
-@router.get("/businesses/{tenant_id}/keys", summary="List key metadata for one business")
-def business_keys(tenant_id: str,
-                  current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
-    try:
-        require_owned_business(current_account["account_id"], tenant_id)
-    except AccountError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"tenant_id": tenant_id, "keys": list_business_keys(tenant_id)}
-
-
-@router.post("/businesses/{tenant_id}/keys", status_code=201,
-             summary="Issue one named key for an owned business")
-def add_business_key(tenant_id: str, payload: KeyCreateRequest,
-                     current_account: dict[str, Any] = Depends(get_current_account)) -> dict[str, Any]:
-    try:
-        require_owned_business(current_account["account_id"], tenant_id)
-    except AccountError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if package_key_gating_enabled() and not personalization_allowed(tenant_id):
-        raise HTTPException(status_code=403, detail="Activate an account package before creating keys")
-    try:
-        return issue_business_key(tenant_id, payload.key_type, payload.label)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.delete("/businesses/{tenant_id}/keys/{key_id}", status_code=204,
-               summary="Revoke one key without affecting other keys")
-def remove_business_key(tenant_id: str, key_id: str,
-                        current_account: dict[str, Any] = Depends(get_current_account)) -> None:
-    try:
-        require_owned_business(current_account["account_id"], tenant_id)
-        revoke_business_key(tenant_id, key_id)
-    except (AccountError, KeyError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    email_verified: bool = Field(
+        default=False, description="Whether email has been verified"
+    )
+    mfa_enabled: bool = Field(default=False, description="Whether 2FA / MFA is enabled")
+    role: str | None = Field(default="user", description="Account role")
+    is_admin: bool | None = Field(
+        default=False, description="Whether account has admin privileges"
+    )
+    key_created_at: str | None = Field(
+        default=None, description="ISO timestamp of key creation"
+    )
+    has_private_key: bool = Field(
+        default=False, description="Whether private API key exists in storage"
+    )
 
 
 class AccountKeysRegenerateResponse(BaseModel):
-    """Key regeneration response containing new credentials.
-
-    CRITICAL SECURITY NOTICE:
-    Returns newly generated private and public key pair. The old pair is
-    invalidated immediately. The private key is disclosed strictly once.
-    """
+    """Key regeneration response containing new credentials."""
 
     account_id: str = Field(..., description="Account identifier")
     tenant_id: str = Field(..., description="Tenant identifier")
     private_key: str = Field(
         ...,
-        description=(
-            "Newly generated private API key (sk-...). Disclosed strictly once."
-        ),
+        description="Newly generated private API key (sk-...). Disclosed strictly once.",
     )
     public_key: str = Field(
         ...,
@@ -253,146 +278,6 @@ class AccountKeysRegenerateResponse(BaseModel):
     )
 
 
-class TrialActivationRequest(BaseModel):
-    package_preference: str = Field(..., description="starter or growth evaluation preference")
-
-
-class PaddleCheckoutRequest(BaseModel):
-    plan_code: str
-    interval: str = "month"
-
-
-@router.post("/paddle/portal-session", summary="Open Paddle's customer portal for this account",
-             dependencies=[Depends(check_ip_rate_limit(scope="paddle_portal", limit=10))])
-def paddle_portal_session(
-    response: Response,
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, str]:
-    response.headers["Cache-Control"] = "no-store"
-    try:
-        return {"url": create_paddle_portal_session(current_account["tenant_id"])}
-    except Exception as exc:
-        if getattr(getattr(exc, "response", None), "status_code", None) == 409:
-            raise HTTPException(
-                status_code=409,
-                detail="This company has no Paddle subscription. Complete checkout with this account first.",
-            ) from exc
-        logger.warning("Paddle portal unavailable for tenant %s: %s", current_account["tenant_id"], type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Paddle customer portal is unavailable") from exc
-
-
-@router.get("/paddle/catalog", summary="Get Paddle sandbox prices for the company portal")
-def paddle_catalog(
-    request: Request,
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    del current_account
-    try:
-        catalog = get_paddle_catalog()
-    except Exception as exc:
-        logger.warning("Paddle catalog unavailable: %s", exc)
-        raise HTTPException(status_code=503, detail="Paddle sandbox catalog is unavailable") from exc
-    for header in ("cf-ipcountry", "x-vercel-ip-country", "cloudfront-viewer-country"):
-        country = request.headers.get(header, "").upper()
-        if re.fullmatch(r"[A-Z]{2}", country) and country not in {"XX", "T1"}:
-            catalog["country_code"] = country
-            break
-    return catalog
-
-
-@router.get("/paddle/client-config", summary="Get public Paddle.js sandbox configuration")
-def paddle_client_config(response: Response) -> dict[str, str]:
-    """The browser-safe token lets Paddle open a transaction payment link."""
-    response.headers["Cache-Control"] = "no-store"
-    try:
-        catalog = get_paddle_catalog()
-    except Exception as exc:
-        logger.warning("Paddle client configuration unavailable: %s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Paddle sandbox checkout is unavailable") from exc
-    return {"environment": catalog["environment"], "client_token": catalog["client_token"]}
-
-
-@router.post("/paddle/checkout", summary="Prepare Paddle sandbox checkout",
-             dependencies=[Depends(check_ip_rate_limit(scope="paddle_checkout", limit=10))])
-def paddle_checkout(
-    payload: PaddleCheckoutRequest,
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    if not package_key_gating_enabled():
-        raise HTTPException(status_code=503, detail="Package access is not configured")
-    if payload.plan_code not in {"starter", "growth", "scale"} or payload.interval not in {"month", "year"}:
-        raise HTTPException(status_code=400, detail="Choose a valid package and billing interval")
-    try:
-        return create_paddle_checkout(current_account["tenant_id"], payload.plan_code, payload.interval)
-    except Exception as exc:
-        logger.warning("Paddle checkout unavailable for tenant %s: %s", current_account["tenant_id"], exc)
-        raise HTTPException(status_code=503, detail="Paddle sandbox checkout is unavailable") from exc
-
-
-@router.post("/paddle/activate", summary="Issue keys after verified Paddle entitlement",
-             dependencies=[Depends(check_ip_rate_limit(scope="paddle_activate", limit=20))])
-def activate_paid_package(
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    tenant_id = current_account["tenant_id"]
-    snapshot = get_entitlement(tenant_id, refresh=True)
-    if (not snapshot or snapshot.get("stale") or snapshot.get("status") not in {"active", "trialing"}
-            or snapshot.get("plan_code") not in {"starter", "growth", "scale"}):
-        raise HTTPException(status_code=409, detail="Verified subscription has not arrived yet")
-    if get_tenant_public_key(tenant_id):
-        return {"status": snapshot["status"], "plan_code": snapshot["plan_code"], "keys_issued": False}
-    try:
-        keys = issue_tenant_keys(tenant_id)
-    except Exception as exc:
-        logger.warning("Could not issue paid package keys for tenant %s: %s", tenant_id, exc)
-        raise HTTPException(status_code=503, detail="API keys are not available yet") from exc
-    return {"status": snapshot["status"], "plan_code": snapshot["plan_code"], "keys_issued": True,
-            "private_key": keys["sk"], "public_key": keys["pk"]}
-
-
-@router.get("/trial/availability", summary="Check whether trial activation is configured")
-def trial_availability(
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    configured = (
-        package_key_gating_enabled()
-        and bool(os.environ.get("BILLING_API_URL"))
-        and len(os.environ.get("BILLING_INTERNAL_TOKEN", "")) >= 32
-        and len(os.environ.get("BILLING_SIGNING_SECRET", "")) >= 32
-    )
-    verified = os.environ.get("AI_POD_ENV", "").lower() != "production" or bool(current_account.get("email_verified"))
-    return {"available": configured and verified, "email_verification_required": configured and not verified}
-
-
-@router.post("/trial/activate", summary="Activate one free trial and issue API keys")
-def activate_trial(
-    payload: TrialActivationRequest,
-    current_account: dict[str, Any] = Depends(get_current_account),
-) -> dict[str, Any]:
-    """Only a verified billing grant can unlock the first key pair."""
-    if not package_key_gating_enabled():
-        raise HTTPException(status_code=404, detail="Package activation is not enabled")
-    if payload.package_preference not in {"starter", "growth"}:
-        raise HTTPException(status_code=400, detail="Choose starter or growth")
-    tenant_id = current_account["tenant_id"]
-    if os.environ.get("AI_POD_ENV", "").lower() == "production" and not current_account.get("email_verified"):
-        raise HTTPException(status_code=403, detail="Verify company email before activating a trial")
-    if get_tenant_public_key(tenant_id):
-        raise HTTPException(status_code=409, detail="API keys were already issued for this company")
-    try:
-        entitlement = activate_trial_entitlement(tenant_id, payload.package_preference)
-    except Exception as exc:
-        logger.warning("Trial activation failed for tenant %s: %s", tenant_id, exc)
-        raise HTTPException(status_code=503, detail="Trial activation is unavailable") from exc
-    keys = issue_tenant_keys(tenant_id)
-    return {
-        "tenant_id": tenant_id,
-        "plan_code": entitlement["plan_code"],
-        "trial_expires_at": entitlement["trial_expires_at"],
-        "private_key": keys["sk"], "public_key": keys["pk"],
-    }
-
-
 @router.post(
     "/signup",
     status_code=status.HTTP_201_CREATED,
@@ -401,44 +286,33 @@ def activate_trial(
     summary="Sign up a new company account",
     description=(
         "Registers a new company account, hashes password using bcrypt, "
-        "assigns a unique tenant_id, and issues API keys only after package "
-        "activation when package key gating is enabled."
+        "assigns a unique slugified tenant_id, issues an email verification code, "
+        "and automatically issues private and public API keys."
     ),
 )
 def signup(payload: AccountSignupRequest) -> AccountSignupResponse:
-    """Create a company account and tenant identity.
-
-    In package mode, keys are shown once when an evaluation or paid package
-    is activated.
-    """
+    """Create a new company account, provision tenant_id, and issue API keys."""
     try:
-        # Note: Password is never logged or exposed
+        logger.info(
+            "Processing signup request for company '%s' (email: '%s')",
+            payload.company_name,
+            payload.email,
+        )
         result = signup_company_account(
             company_name=payload.company_name,
             email=payload.email,
             password=payload.password,
         )
+        result.pop("verification_code", None)
         return AccountSignupResponse(**result)
     except InvalidCompanyNameError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except InvalidEmailError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except WeakPasswordError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except DuplicateEmailError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except Exception as exc:
         logger.exception("Unexpected error during account signup: %s", exc)
         raise HTTPException(
@@ -448,23 +322,158 @@ def signup(payload: AccountSignupRequest) -> AccountSignupResponse:
 
 
 @router.post(
+    "/verify-email",
+    status_code=status.HTTP_200_OK,
+    response_model=VerifyEmailResponse,
+    summary="Verify account email",
+    description="Validates the 6-digit verification code or token and marks email as verified.",
+)
+def verify_email(payload: VerifyEmailRequest) -> VerifyEmailResponse:
+    """Verify company account email address."""
+    try:
+        result = verify_email_for_account(email=payload.email, code=payload.code)
+        return VerifyEmailResponse(**result)
+    except AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error during email verification: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to verify email",
+        )
+
+
+@router.post(
+    "/resend-verification",
+    status_code=status.HTTP_200_OK,
+    response_model=ResendVerificationResponse,
+    summary="Resend verification email",
+    description="Dispatches a fresh 6-digit email verification code.",
+)
+def resend_verification(
+    payload: ResendVerificationRequest,
+) -> ResendVerificationResponse:
+    """Resend email verification code with rate limiting."""
+    clean_email = (payload.email or "").strip().lower()
+    allowed, retry_after = EMAIL_RESEND_RATE_LIMITER.check(clean_email)
+    if not allowed:
+        logger.warning(
+            "Resend rate limit exceeded for email '%s' (retry_after=%ss)",
+            clean_email,
+            retry_after,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Too many verification resend requests for '{clean_email}'. "
+                f"Please wait {retry_after} seconds before requesting another code."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        result = resend_email_verification(email=clean_email)
+        result.pop("verification_code", None)
+        return ResendVerificationResponse(**result)
+    except Exception as exc:
+        logger.exception("Unexpected error resending verification: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to resend verification email",
+        )
+
+
+@router.get(
+    "/dev/last-verification",
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve latest verification code for testing (dev only)",
+    description="Returns the latest verification code dispatched to this email. Returns 404 in production.",
+)
+@router.get(
+    "/last-verification",
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve latest verification code for testing/development",
+    description="Returns the latest verification code dispatched to this email. Returns 404 in production.",
+)
+def get_last_verification(
+    email: str = Query(..., description="Account email address"),
+) -> dict[str, Any]:
+    """Retrieve last verification code for testing/development inspection."""
+    is_prod = (
+        os.environ.get("ENV", "").strip().lower() in ("production", "prod")
+        or os.environ.get("AI_POD_ENV", "").strip().lower() in ("production", "prod")
+    )
+    if is_prod:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Endpoint not found",
+        )
+
+    clean_email = (email or "").strip().lower()
+    code: str | None = None
+    sent_at: str | None = None
+    dispatched: bool = False
+
+    # 1. Check in-memory inspection cache
+    record = RECENT_VERIFICATION_EMAILS.get(clean_email)
+    if record and record.get("code"):
+        code = record["code"]
+        sent_at = record.get("sent_at")
+        dispatched = record.get("email_dispatched", False)
+
+    # 2. Fall back to persistent storage
+    if not code:
+        from src.accounts.storage import get_account_by_email
+
+        account_info = get_account_by_email(clean_email)
+        if account_info:
+            _, acct_record = account_info
+            code = acct_record.get("verification_code")
+            sent_at = acct_record.get("verification_sent_at")
+            dispatched = acct_record.get("email_dispatched", False)
+
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No verification code found for '{clean_email}'",
+        )
+
+    return {
+        "email": clean_email,
+        "code": code,
+        "sent_at": sent_at,
+        "email_dispatched": dispatched,
+    }
+
+
+@router.post(
     "/login",
     status_code=status.HTTP_200_OK,
     response_model=AccountLoginResponse,
-    dependencies=[Depends(check_ip_rate_limit(scope="login", limit=10))],
     summary="Log in to company account",
     description=(
-        "Authenticates company credentials and issues a signed JWT session token."
+        "Authenticates company credentials with brute force lockout protection. "
+        "Returns a session token or an MFA challenge ticket if 2FA is active."
     ),
 )
 def login(payload: AccountLoginRequest) -> AccountLoginResponse:
-    """Authenticate company account credentials and return session token."""
+    """Authenticate company account credentials and return session token or MFA challenge."""
     try:
         result = login_company_account(
             email=payload.email,
             password=payload.password,
         )
         return AccountLoginResponse(**result)
+    except AccountLockedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail=str(exc),
+        )
+    except EmailNotVerifiedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
     except AuthenticationFailedError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -475,6 +484,126 @@ def login(payload: AccountLoginRequest) -> AccountLoginResponse:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to authenticate account",
+        )
+
+
+@router.post(
+    "/login/mfa",
+    status_code=status.HTTP_200_OK,
+    response_model=AccountLoginResponse,
+    summary="Complete 2FA login",
+    description="Validates MFA challenge ticket and TOTP code or backup code, issuing session token.",
+)
+def login_mfa(payload: MfaLoginRequest) -> AccountLoginResponse:
+    """Verify second-factor code and issue signed session JWT."""
+    try:
+        result = login_mfa_verify(
+            mfa_ticket=payload.mfa_ticket,
+            code=payload.code,
+        )
+        return AccountLoginResponse(**result)
+    except InvalidMfaCodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        )
+    except AuthenticationFailedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error during MFA verification: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to verify 2FA code",
+        )
+
+
+@router.post(
+    "/mfa/setup",
+    status_code=status.HTTP_200_OK,
+    response_model=MfaSetupResponse,
+    summary="Initiate MFA setup",
+    description="Generates a base32 TOTP secret and otpauth URL for authenticator apps.",
+)
+def mfa_setup(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> MfaSetupResponse:
+    """Generate TOTP secret for the authenticated company account."""
+    try:
+        result = setup_account_mfa(account_id=current_account["account_id"])
+        return MfaSetupResponse(**result)
+    except AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error setting up MFA: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to initiate MFA setup",
+        )
+
+
+@router.post(
+    "/mfa/enable",
+    status_code=status.HTTP_200_OK,
+    response_model=MfaEnableResponse,
+    summary="Enable MFA on account",
+    description="Verifies TOTP code against pending secret, enables MFA, and returns backup codes.",
+)
+def mfa_enable(
+    payload: MfaEnableRequest,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> MfaEnableResponse:
+    """Activate MFA and return single-use recovery backup codes."""
+    try:
+        result = enable_account_mfa(
+            account_id=current_account["account_id"],
+            code=payload.code,
+        )
+        return MfaEnableResponse(**result)
+    except InvalidMfaCodeError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
+    except AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error enabling MFA: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to enable MFA",
+        )
+
+
+@router.post(
+    "/mfa/disable",
+    status_code=status.HTTP_200_OK,
+    response_model=MfaDisableResponse,
+    summary="Disable MFA on account",
+    description="Verifies password and current TOTP/backup code, then disables MFA.",
+)
+def mfa_disable(
+    payload: MfaDisableRequest,
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> MfaDisableResponse:
+    """Deactivate MFA on account."""
+    try:
+        result = disable_account_mfa(
+            account_id=current_account["account_id"],
+            password=payload.password,
+            code=payload.code,
+        )
+        return MfaDisableResponse(**result)
+    except (InvalidMfaCodeError, AuthenticationFailedError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
+    except AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error disabling MFA: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to disable MFA",
         )
 
 
@@ -494,10 +623,21 @@ def get_me(
     """Return public company profile without private keys."""
     try:
         profile = get_account_me_profile(account_id=current_account["account_id"])
+        profile["email_verified"] = current_account.get("email_verified", False)
+        profile["mfa_enabled"] = current_account.get("mfa_enabled", False)
+        if "role" in current_account:
+            profile["role"] = current_account["role"]
+        if "is_admin" in current_account:
+            profile["is_admin"] = current_account["is_admin"]
         return AccountMeResponse(**profile)
     except AccountError as exc:
+        status_code = (
+            status.HTTP_409_CONFLICT
+            if "key" in str(exc).lower()
+            else status.HTTP_404_NOT_FOUND
+        )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=status_code,
             detail=str(exc),
         )
     except Exception as exc:
@@ -526,8 +666,13 @@ def regenerate_keys(
         result = regenerate_account_keys(account_id=current_account["account_id"])
         return AccountKeysRegenerateResponse(**result)
     except AccountError as exc:
+        status_code = (
+            status.HTTP_409_CONFLICT
+            if "key" in str(exc).lower()
+            else status.HTTP_404_NOT_FOUND
+        )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=status_code,
             detail=str(exc),
         )
     except Exception as exc:

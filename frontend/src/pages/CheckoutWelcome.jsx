@@ -1,0 +1,48 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, Clock3 } from 'lucide-react';
+import { getBillingStatus } from '../api/client';
+
+export default function CheckoutWelcome() {
+  const [plan, setPlan] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    let attempts = 0;
+    let timer;
+    async function check() {
+      try {
+        const result = await getBillingStatus();
+        if (cancelled) return;
+        if (['active', 'trialing'].includes(result.status) && !result.stale) {
+          setPlan(result);
+          setChecking(false);
+          return;
+        }
+      } catch (caught) {
+        if (!cancelled) setError(caught.message || 'Could not check your subscription yet.');
+      }
+      attempts += 1;
+      if (attempts < 10 && !cancelled) timer = window.setTimeout(check, 3000);
+      else if (!cancelled) setChecking(false);
+    }
+    check();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, []);
+
+  return <main style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24 }}>
+    <section className="card" style={{ width:'min(100%, 540px)', padding:36, textAlign:'center' }}>
+      {plan ? <CheckCircle2 size={42} color="#34d399" style={{ margin:'0 auto 18px' }}/>
+        : <Clock3 size={42} color="#818cf8" style={{ margin:'0 auto 18px' }}/>} 
+      <h2>{plan ? 'Your plan is ready' : checking ? 'Confirming your subscription' : 'Check your plan status'}</h2>
+      <p style={{ margin:'14px 0 24px', color:'var(--text-secondary)', lineHeight:1.6 }}>
+        {plan
+          ? `Paddle confirmed your ${plan.plan_code === 'growth' ? 'Pro' : plan.plan_code === 'scale' ? 'Advanced' : 'Starter'} ${plan.status === 'trialing' ? 'trial' : 'subscription'}.`
+          : error || 'Paddle sends a signed confirmation to the server. Your plan will appear in the dashboard after that confirmation arrives.'}
+      </p>
+      <Link className="btn btn-primary" to="/dashboard/plans">Open plans and billing</Link>
+    </section>
+  </main>;
+}

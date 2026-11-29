@@ -1,6 +1,6 @@
 # Paddle Sandbox without AWS
 
-This setup runs the AI-POD portal, engine API, billing API, and PostgreSQL on one
+This setup runs the AI-POD React frontend, engine API, billing API, and PostgreSQL on one
 computer. A Cloudflare Quick Tunnel gives Paddle an HTTPS URL for a temporary
 sandbox test. It is not a permanent deployment: the computer and Docker must
 stay running, and restarting the tunnel can change its hostname.
@@ -21,8 +21,8 @@ stay running, and restarting the tunnel can change its hostname.
    ```
 
 4. Find the `https://...trycloudflare.com` address in the tunnel logs. The
-   portal is at that address plus `/portal`. Locally it is at
-   `http://127.0.0.1:8080/portal`. The gateway sends only
+   Plans page is at that address plus `/dashboard/plans` after signing in.
+   Locally it is at `http://127.0.0.1:8080/dashboard/plans`. The gateway sends only
    `/v1/paddle/webhook` to the billing API; other requests go to the engine.
 
 ## Connect Paddle Sandbox
@@ -63,9 +63,10 @@ In your separate [Paddle Sandbox account](https://sandbox-login.paddle.com/signu
    docker compose --env-file .env.paddle-sandbox.local -f compose.paddle-sandbox.yml up -d --force-recreate billing
    ```
 
-5. Sign up in the portal, choose Starter or Growth, and use Paddle's sandbox
-   card `4242 4242 4242 4242`, any future expiry, and any valid CVC. Click
-   **Check payment status** after the signed webhook arrives. A browser
+5. Sign up in the React frontend, open **Plans and billing**, choose Starter,
+   Pro, or Advanced, and use Paddle's sandbox card `4242 4242 4242 4242`,
+   any future expiry, and any valid CVC. Refresh the status after the signed
+   webhook arrives. A browser
    checkout completion alone does not activate the package.
 
 If the tunnel hostname changes, update both Paddle URLs before another test.

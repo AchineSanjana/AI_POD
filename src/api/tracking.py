@@ -6,20 +6,17 @@ an in-memory ingestion queue (stubbed for Step 19) and returns 202 Accepted.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
+import re
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.api.auth import get_public_key_tenant
 from src.api.rate_limiter import check_rate_limit
 from src.api.schemas import TrackEventAcceptedResponse
-from src.queue.tracking_queue import get_sqs_config, push_tracking_event_to_sqs
-from src.monetization.usage import TRACKED_EVENT, emit_usage_event, queue_is_configured
-from src.monetization.entitlements import log_shadow_decision, shadow_is_configured
-from src.monetization.access import personalization_allowed
-from src.realtime.activity import clear_memory_activity, record_activity
+from src.queue.tracking_queue import push_tracking_event_to_sqs
+from src.telemetry import record_event
 
 router = APIRouter(
     prefix="/track",
@@ -48,7 +45,6 @@ def get_queued_events(tenant_id: str | None = None) -> list[dict[str, Any]]:
 def clear_queue() -> None:
     """Clear all events in the queue stub (useful for test isolation)."""
     EVENT_QUEUE.clear()
-    clear_memory_activity()
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +61,6 @@ def clear_queue() -> None:
 )
 async def track_event(
     request: Request,
-    background_tasks: BackgroundTasks,
     tenant_id: str = Depends(get_public_key_tenant),
 ) -> dict[str, str]:
     """Ingest a single client interaction event.
@@ -76,10 +71,6 @@ async def track_event(
     - Pushes event onto queue (Step 19 stub).
     - Returns minimal 202 Accepted response.
     """
-    if os.environ.get("MONETIZATION_KEY_GATING", "").lower() in {"1", "true", "yes"}:
-        if not personalization_allowed(tenant_id):
-            raise HTTPException(status_code=403, detail="Company package is inactive or expired")
-
     # 1. Parse JSON body
     try:
         raw_body = await request.json()
@@ -133,6 +124,22 @@ async def track_event(
                 detail="Invalid 'quantity': cannot be negative",
             )
 
+    source = raw_body.get("source")
+    if source is not None:
+        if not isinstance(source, str) or source not in {"similar", "recommendation", "organic"}:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid 'source': must be one of 'similar', 'recommendation', 'organic'",
+            )
+
+    rec_id = raw_body.get("rec_id")
+    if rec_id is not None:
+        if not isinstance(rec_id, str) or not re.match(r"^[0-9a-fA-F]{1,32}$", rec_id):
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid 'rec_id': must be up to 32 hex characters",
+            )
+
     ts = raw_body.get("timestamp")
     if ts is not None and not isinstance(ts, str):
         raise HTTPException(
@@ -144,6 +151,9 @@ async def track_event(
     else:
         timestamp = str(ts).strip()
 
+    header_src = request.headers.get("x-aipod-source") or request.headers.get("X-AIPOD-Source")
+    request_source = "test" if header_src == "wizard-test" else "live"
+
     # 3. Build event record: tenant_id strictly resolved from public key
     event_record = {
         "tenant_id": tenant_id,
@@ -153,26 +163,27 @@ async def track_event(
         "product_id": product_id.strip(),
         "quantity": quantity,
         "timestamp": timestamp,
+        "source": source,
+        "rec_id": rec_id,
+        "request_source": request_source,
     }
 
-    # 4. Only report durable acceptance in production. Local demos can use the
-    # in-memory buffer without SQS, but it is not a billable production ledger.
-    durable_mode = (
-        os.environ.get("AI_POD_ENV", "").lower() == "production"
-        or os.environ.get("STORAGE_BACKEND", "").lower() == "s3"
-    )
-    configured_queue_url = get_sqs_config()[1]
-    sent_to_sqs = push_tracking_event_to_sqs(event_record) if durable_mode or configured_queue_url else False
-    if durable_mode and not sent_to_sqs:
-        raise HTTPException(status_code=503, detail="Tracking queue unavailable; retry the event")
-    if not durable_mode:
-        push_event(event_record)
-    record_activity(event_record)
+    # 4. Push validated event record onto Amazon SQS queue (and in-memory buffer)
+    push_event(event_record)
+    push_tracking_event_to_sqs(event_record)
 
-    if queue_is_configured():
-        background_tasks.add_task(emit_usage_event, tenant_id, TRACKED_EVENT)
-    if shadow_is_configured():
-        background_tasks.add_task(log_shadow_decision, tenant_id, TRACKED_EVENT)
+    # Record in telemetry buffer
+    record_event(
+        tenant_id=tenant_id,
+        event_type=event_type,
+        product_id=product_id.strip(),
+        session_id=session_id.strip(),
+        customer_id=customer_id,
+        ts=timestamp,
+        source=source,
+        rec_id=rec_id,
+        request_source=request_source,
+    )
 
     # 5. Return fast minimal 202 Accepted response
     return {"status": "accepted"}

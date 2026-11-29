@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import io
 import json
 import logging
-import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -17,7 +16,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import BaseModel
 
 from scripts.onboard_tenant import _apply_overrides, save_tenant_to_config
-from src.api.auth import TENANT_AUTH_MAPPING, get_current_tenant, load_tenant_auth
+from src.api.auth import (
+    TENANT_AUTH_MAPPING,
+    get_current_tenant,
+    get_tenant_for_admin_action,
+    load_tenant_auth,
+)
+from src.utils.atomic_yaml import atomic_dump_yaml, atomic_yaml_write_lock
 from src.api.rate_limiter import check_rate_limit
 from src.api.recommendations import clear_model_cache
 from src.api.schemas import (
@@ -41,9 +46,8 @@ from src.onboarding.config_generator import (
 from src.onboarding.profiler import profile_dataframe
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
-from src.storage.s3_storage import S3Storage
 from src.utils.config import (
-    clear_tenant_config_cache,
+    PROJECT_ROOT,
     get_tenant_auth_mapping,
     get_tenant_config,
     load_config,
@@ -52,7 +56,6 @@ from src.utils.config import (
 from src.utils.persistence import save_model
 
 logger = logging.getLogger(__name__)
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # Active background training threads tracked by tenant_id
 _ACTIVE_TRAINING_THREADS: dict[str, threading.Thread] = {}
@@ -102,104 +105,18 @@ def _load_training_status(
 
 
 def _execute_training_job(tenant_id: str, config: dict) -> None:
-    """Worker function that runs data adaptation and model training in the background."""
+    """Worker function that runs the multi-model tournament recommendation pipeline."""
     storage = get_storage_backend(config)
-    _save_training_status(
-        tenant_id=tenant_id,
-        status_val="running",
-        message=f"Training job for tenant '{tenant_id}' is running.",
-        storage=storage,
-    )
     try:
-        specs = None
-        try:
-            tenant_cfg = get_tenant_config(config, tenant_id)
-            adapter = GenericConfigAdapter(tenant_cfg, storage=storage)
-            customers, products, interactions = adapter.run()
-            specs = tenant_cfg.customers.features
-        except Exception as cfg_err:
-            # Fall back to processed tables in storage if tenant is not configured in config.yaml
-            cust_path = f"data/processed/{tenant_id}/customers.csv"
-            prod_path = f"data/processed/{tenant_id}/products.csv"
-            int_path = f"data/processed/{tenant_id}/interactions.csv"
-            if storage.exists(cust_path) and storage.exists(prod_path) and storage.exists(int_path):
-                customers = pd.read_csv(io.BytesIO(storage.read_file(cust_path)))
-                products = pd.read_csv(io.BytesIO(storage.read_file(prod_path)))
-                interactions = pd.read_csv(io.BytesIO(storage.read_file(int_path)))
-            elif storage.exists(int_path):
-                interactions = pd.read_csv(io.BytesIO(storage.read_file(int_path)))
-                if storage.exists(cust_path):
-                    customers = pd.read_csv(io.BytesIO(storage.read_file(cust_path)))
-                else:
-                    c_col = "customer_id" if "customer_id" in interactions.columns else interactions.columns[0]
-                    customers = pd.DataFrame({"customer_id": interactions[c_col].dropna().unique()})
-                if storage.exists(prod_path):
-                    products = pd.read_csv(io.BytesIO(storage.read_file(prod_path)))
-                else:
-                    p_col = "product_id" if "product_id" in interactions.columns else interactions.columns[1]
-                    products = pd.DataFrame({"product_id": interactions[p_col].dropna().unique()})
-            else:
-                raise cfg_err
+        from src.pipeline.run import run_tenant_pipeline
 
-        # Merge newly arrived interactions from data/processed/{tenant_id}/interactions.csv
-        proc_int_path = f"data/processed/{tenant_id}/interactions.csv"
-        if storage.exists(proc_int_path):
-            try:
-                proc_bytes = storage.read_file(proc_int_path)
-                proc_df = pd.read_csv(io.BytesIO(proc_bytes))
-                if not proc_df.empty and "customer_id" in proc_df.columns and "product_id" in proc_df.columns:
-                    interactions = pd.concat([interactions, proc_df], ignore_index=True)
-                    interactions = interactions.drop_duplicates(subset=["customer_id", "product_id"], keep="last")
-            except Exception as e:
-                logger.warning("Could not merge processed interactions for %s: %s", tenant_id, e)
-
-        # Merge in-memory queued tracking events if present
-        try:
-            from src.api.tracking import get_queued_events
-
-            queued = get_queued_events(tenant_id)
-            if queued:
-                q_rows = []
-                for ev in queued:
-                    cid = ev.get("customer_id")
-                    pid = ev.get("product_id")
-                    if cid and pid:
-                        q_rows.append({"customer_id": str(cid), "product_id": str(pid), "weight": float(ev.get("quantity") or 1.0)})
-                if q_rows:
-                    q_df = pd.DataFrame(q_rows)
-                    interactions = pd.concat([interactions, q_df], ignore_index=True)
-                    interactions = interactions.drop_duplicates(subset=["customer_id", "product_id"], keep="last")
-        except Exception:
-            pass
-
-        model = LearnedRankingRecommender(
-            customer_specs=specs
-        ).fit(
-            customers=customers,
-            products=products,
-            interactions=interactions,
-        )
-
-        model_path = f"models/{tenant_id}/final_model.joblib"
-        save_model(model, model_path, storage=storage)
-        clear_model_cache()
-
-        _save_training_status(
+        run_tenant_pipeline(
             tenant_id=tenant_id,
-            status_val="complete",
-            message=f"Model successfully trained and saved to {model_path} for tenant '{tenant_id}'.",
             storage=storage,
-            model_path=model_path,
+            config=config,
         )
     except Exception as exc:
         logger.exception("Training failed for tenant %s: %s", tenant_id, exc)
-        _save_training_status(
-            tenant_id=tenant_id,
-            status_val="failed",
-            message=f"Training failed for tenant '{tenant_id}': {exc}",
-            storage=storage,
-            error=str(exc),
-        )
     finally:
         _ACTIVE_TRAINING_THREADS.pop(tenant_id, None)
 
@@ -217,19 +134,6 @@ def _start_background_training(tenant_id: str, config: dict) -> threading.Thread
     return thread
 
 
-def recover_interrupted_training() -> None:
-    """Resume S3-backed jobs left queued/running by a previous API process."""
-    config = load_config()
-    storage = get_storage_backend(config)
-    if not isinstance(storage, S3Storage):
-        return
-    for tenant_id in config.get("tenants", {}):
-        job = _load_training_status(tenant_id, storage)
-        if job and job.get("status") in {"queued", "running"}:
-            logger.warning("Resuming interrupted onboarding training for %s", tenant_id)
-            _start_background_training(tenant_id, config)
-
-
 router = APIRouter(
     prefix="/onboard",
     tags=["onboard"],
@@ -245,7 +149,7 @@ router = APIRouter(
 )
 async def upload_dataset(
     request: Request,
-    tenant_id: str = Depends(get_current_tenant),
+    tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardUploadResponse:
     """Upload raw dataset file for the authenticated tenant."""
     content_type = request.headers.get("content-type", "").lower()
@@ -278,9 +182,6 @@ async def upload_dataset(
                 )
             raw_bytes = content.encode("utf-8")
         elif "source_path" in body_json and body_json["source_path"]:
-            if (os.environ.get("AI_POD_ENV", "").lower() == "production"
-                    or os.environ.get("STORAGE_BACKEND", "").lower() == "s3"):
-                raise HTTPException(status_code=400, detail="source_path upload is disabled in deployed mode")
             src_p = resolve_path(body_json["source_path"])
             if not src_p.exists():
                 src_p = Path(body_json["source_path"])
@@ -299,8 +200,6 @@ async def upload_dataset(
 
     if not raw_bytes or not raw_bytes.strip():
         raise HTTPException(status_code=400, detail="Uploaded dataset content cannot be empty")
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Dataset exceeds the 10 MB upload limit")
 
     try:
         df = pd.read_csv(io.BytesIO(raw_bytes))
@@ -310,8 +209,11 @@ async def upload_dataset(
     if df.empty:
         raise HTTPException(status_code=400, detail="Dataset must contain at least one row of data")
 
+    config = load_config()
+    storage = get_storage_backend(config)
     rel_path = f"data/raw/{target_filename}"
-    get_storage_backend(load_config()).write_file(rel_path, raw_bytes)
+    storage.write_file(rel_path, raw_bytes)
+
     return OnboardUploadResponse(
         tenant_id=tenant_id,
         file_path=rel_path,
@@ -321,24 +223,45 @@ async def upload_dataset(
     )
 
 
-def _load_tenant_data(tenant_id: str, custom_file: str | None = None) -> tuple[str, bytes]:
-    """Read only this tenant's dataset through the configured storage backend."""
-    config = load_config()
-    storage = get_storage_backend(config)
-    uploaded = f"data/raw/{tenant_id}_raw.csv"
-    allowed = {uploaded}
-    if tenant_id in config.get("tenants", {}):
-        allowed.add(get_tenant_config(config, tenant_id).data_source.path)
+def _read_tenant_raw_data(
+    tenant_id: str,
+    storage: StorageBackend,
+    custom_file: str | None = None,
+) -> tuple[pd.DataFrame, str]:
+    """Find and read the raw dataset for a tenant via storage."""
     if custom_file:
-        requested = custom_file.replace("\\", "/")
-        if requested not in allowed:
-            raise HTTPException(status_code=403, detail="Dataset does not belong to this tenant")
-        paths = [requested]
-    else:
-        paths = [uploaded, *sorted(allowed - {uploaded})]
-    for path in paths:
-        if storage.exists(path):
-            return path, storage.read_file(path)
+        clean = custom_file.replace("\\", "/").strip()
+        if storage.exists(clean):
+            return pd.read_csv(io.BytesIO(storage.read_file(clean))), clean
+        p = resolve_path(custom_file)
+        if p.exists():
+            return pd.read_csv(p), custom_file
+        raise HTTPException(
+            status_code=404, detail=f"Specified data file not found: {custom_file}"
+        )
+
+    # Check uploaded raw dataset in storage
+    uploaded = f"data/raw/{tenant_id}_raw.csv"
+    if storage.exists(uploaded):
+        return pd.read_csv(io.BytesIO(storage.read_file(uploaded))), uploaded
+    up_local = resolve_path(uploaded)
+    if up_local.exists():
+        return pd.read_csv(up_local), uploaded
+
+    # Check config.yaml data_source.path if tenant is already declared
+    try:
+        cfg = load_config()
+        if tenant_id in cfg.get("tenants", {}):
+            t_cfg = get_tenant_config(cfg, tenant_id)
+            ds_path = t_cfg.data_source.path.replace("\\", "/").strip()
+            if storage.exists(ds_path):
+                return pd.read_csv(io.BytesIO(storage.read_file(ds_path))), ds_path
+            loc_p = resolve_path(ds_path)
+            if loc_p.exists():
+                return pd.read_csv(loc_p), ds_path
+    except Exception:
+        pass
+
     raise HTTPException(
         status_code=404,
         detail=f"No raw dataset found for tenant '{tenant_id}'. Upload one first via /v1/onboard/upload.",
@@ -353,26 +276,21 @@ def _load_tenant_data(tenant_id: str, custom_file: str | None = None) -> tuple[s
 )
 def validate_dataset(
     payload: OnboardValidateRequest | None = None,
-    tenant_id: str = Depends(get_current_tenant),
+    tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardValidateResponse:
     """Validate and profile the tenant's raw dataset."""
-    data_file_path, data_file_bytes = _load_tenant_data(
-        tenant_id, custom_file=payload.data_file if payload else None
+    config = load_config()
+    storage = get_storage_backend(config)
+    df, rel_path = _read_tenant_raw_data(
+        tenant_id, storage, custom_file=payload.data_file if payload else None
     )
-
-    try:
-        df = pd.read_csv(io.BytesIO(data_file_bytes))
-    except Exception as exc:
-        raise HTTPException(
-            status_code=400, detail=f"Unable to read dataset at {data_file_path}: {exc}"
-        )
 
     if df.empty:
         raise HTTPException(status_code=400, detail="Raw dataset contains no rows")
 
     try:
         report = profile_dataframe(df)
-        candidate_config = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=data_file_path)
+        candidate_config = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=rel_path)
         summary = generate_review_summary(report)
     except Exception as exc:
         raise HTTPException(
@@ -405,28 +323,29 @@ def validate_dataset(
     "/confirm",
     response_model=OnboardConfirmResponse,
     summary="Confirm and save tenant configuration",
-    description="Applies column decisions/overrides and saves tenant configuration to the configured storage backend.",
+    description="Applies column decisions/overrides, validates configuration schema, and saves the block into config.yaml.",
 )
 def confirm_onboarding(
     payload: OnboardConfirmRequest,
-    tenant_id: str = Depends(get_current_tenant),
+    tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardConfirmResponse:
-    """Validate and persist this tenant's configuration."""
-    data_file_path, data_file_bytes = _load_tenant_data(tenant_id)
-    df = pd.read_csv(io.BytesIO(data_file_bytes))
+    """Validate and persist the tenant's configuration in config.yaml."""
+    if payload.candidate_config:
+        req_tenant = payload.candidate_config.get("tenant_id")
+        if req_tenant and req_tenant != tenant_id and tenant_id != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail=f"Forbidden: You can only configure your own tenant ('{tenant_id}').",
+            )
+    config = load_config()
+    storage = get_storage_backend(config)
+    df, rel_path = _read_tenant_raw_data(tenant_id, storage)
     report = profile_dataframe(df)
 
     if payload.candidate_config:
         config_block = dict(payload.candidate_config)
     else:
-        config_block = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=data_file_path)
-
-    # A caller may edit feature mappings, but cannot point training at another
-    # company's object or a container-local path.
-    source_block = config_block.setdefault("data_source", {})
-    if not isinstance(source_block, dict):
-        raise HTTPException(status_code=400, detail="data_source must be an object")
-    source_block["path"] = data_file_path
+        config_block = generate_tenant_config(report, tenant_id=tenant_id, data_source_path=rel_path)
 
     if payload.overrides:
         _apply_overrides(config_block, report, payload.overrides)
@@ -439,23 +358,17 @@ def confirm_onboarding(
         )
 
     try:
-        config = load_config()
-        storage = get_storage_backend(config)
-        if isinstance(storage, S3Storage):
-            storage.write_file(f"config/tenants/{tenant_id}.yaml", yaml.safe_dump(config_block, sort_keys=False).encode("utf-8"))
-            clear_tenant_config_cache()
-        else:
-            save_tenant_to_config(tenant_id, config_block)
+        save_tenant_to_config(tenant_id, config_block)
     except Exception as exc:
         raise HTTPException(
-            status_code=500, detail=f"Failed to persist tenant configuration: {exc}"
+            status_code=500, detail=f"Failed to persist configuration to config.yaml: {exc}"
         )
 
     return OnboardConfirmResponse(
         tenant_id=tenant_id,
         status="confirmed",
         config_saved=True,
-        message=f"Configuration for tenant '{tenant_id}' successfully saved.",
+        message=f"Configuration for tenant '{tenant_id}' successfully saved to config.yaml.",
     )
 
 
@@ -469,7 +382,7 @@ def confirm_onboarding(
 def train_tenant(
     background_tasks: BackgroundTasks,
     payload: OnboardTrainRequest | None = None,
-    tenant_id: str = Depends(get_current_tenant),
+    tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardTrainResponse:
     """Asynchronously train and persist recommendation model artifacts for the authenticated tenant."""
     config = load_config()
@@ -477,7 +390,7 @@ def train_tenant(
     if tenant_id not in tenants:
         raise HTTPException(
             status_code=404,
-            detail=f"Tenant '{tenant_id}' configuration not found in config.yaml or tenant storage. Run /v1/onboard/confirm first.",
+            detail=f"Tenant '{tenant_id}' configuration not found in config.yaml. Run /v1/onboard/confirm first.",
         )
 
     try:
@@ -488,27 +401,47 @@ def train_tenant(
         )
 
     storage = get_storage_backend(config)
-    if not storage.exists(tenant_cfg.data_source.path):
+    raw_path = tenant_cfg.data_source.path
+    if not storage.exists(raw_path) and not resolve_path(raw_path).exists():
         raise HTTPException(
             status_code=404,
             detail=f"Raw dataset file '{tenant_cfg.data_source.path}' not found in storage.",
         )
 
-    # Check if a training job is already active for this tenant
-    current_status = _load_training_status(tenant_id, storage=storage)
+    # Multi-worker guard: check active thread in current process
     active_thread = _ACTIVE_TRAINING_THREADS.get(tenant_id)
-    if (
-        (active_thread and active_thread.is_alive())
-        or (current_status and current_status.get("status") in ("queued", "running"))
-    ):
-        return OnboardTrainResponse(
-            tenant_id=tenant_id,
-            status=current_status.get("status", "running") if current_status else "running",
-            status_url="/v1/onboard/status",
-            message=f"Training job for tenant '{tenant_id}' is already in progress.",
-            trained=False,
-            model_path=None,
+    if active_thread and active_thread.is_alive():
+        raise HTTPException(
+            status_code=409,
+            detail=f"Training job for tenant '{tenant_id}' is already in progress.",
         )
+
+    # Multi-worker guard: check status/{tenant_id}.json in storage
+    current_status = _load_training_status(tenant_id, storage=storage)
+    if current_status and current_status.get("status") in ("queued", "running"):
+        updated_at = current_status.get("updated_at")
+        if updated_at:
+            try:
+                dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                diff_seconds = (datetime.now(timezone.utc) - dt).total_seconds()
+                if diff_seconds < 15 * 60:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Training job for tenant '{tenant_id}' is already in progress "
+                            f"on a worker ({int(diff_seconds)}s ago)."
+                        ),
+                    )
+            except (ValueError, TypeError):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Training job for tenant '{tenant_id}' is already in progress.",
+                )
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Training job for tenant '{tenant_id}' is already in progress.",
+            )
 
     # Persist initial 'queued' status
     _save_training_status(
@@ -538,7 +471,7 @@ def train_tenant(
     description="Inspects background training status and artifact readiness for the authenticated tenant.",
 )
 def get_onboarding_status(
-    tenant_id: str = Depends(get_current_tenant),
+    tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardStatusResponse:
     """Check the onboarding status and artifact readiness for the authenticated tenant."""
     config = load_config()
@@ -548,12 +481,13 @@ def get_onboarding_status(
     storage = get_storage_backend(config)
     has_data = False
     raw_candidate = f"data/raw/{tenant_id}_raw.csv"
-    if storage.exists(raw_candidate):
+    if storage.exists(raw_candidate) or resolve_path(raw_candidate).exists():
         has_data = True
     elif has_config:
         try:
             t_cfg = get_tenant_config(config, tenant_id)
-            if storage.exists(t_cfg.data_source.path):
+            ds_path = t_cfg.data_source.path
+            if storage.exists(ds_path) or resolve_path(ds_path).exists():
                 has_data = True
         except Exception:
             pass
@@ -569,51 +503,116 @@ def get_onboarding_status(
     status_data = _load_training_status(tenant_id, storage=storage)
     if status_data:
         train_status = status_data.get("status")
+        updated_at = status_data.get("updated_at")
+
+        # Stalled check: if running/queued and updated_at > 15 minutes old
+        is_stalled = False
+        if train_status in ("queued", "running") and updated_at:
+            try:
+                dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - dt).total_seconds() > 15 * 60:
+                    is_stalled = True
+            except (ValueError, TypeError):
+                pass
+
+        if is_stalled:
+            logger.warning("[%s] Training job stalled (>15m without update)", tenant_id)
+            return OnboardStatusResponse(
+                tenant_id=tenant_id,
+                status="stalled",
+                ready=False,
+                has_data=has_data,
+                has_config=has_config,
+                has_model=has_model,
+                model_path=model_path if has_model else None,
+                stage=status_data.get("stage"),
+                error="Training job stalled or timed out after 15 minutes.",
+                message=f"Training job for tenant '{tenant_id}' stalled. Please retry.",
+                models=status_data.get("models"),
+                metrics=status_data.get("metrics"),
+                winner_model=status_data.get("winner_model"),
+                winner_key=status_data.get("winner_key"),
+                dataset=status_data.get("dataset"),
+                started_at=status_data.get("started_at"),
+                updated_at=updated_at,
+            )
+
         if train_status in ("queued", "running"):
+            logger.info("[%s] Status check: %s (stage=%s)", tenant_id, train_status, status_data.get("stage"))
             return OnboardStatusResponse(
                 tenant_id=tenant_id,
                 status=train_status,
+                ready=False,
                 has_data=has_data,
                 has_config=has_config,
                 has_model=False,
                 model_path=None,
+                stage=status_data.get("stage"),
                 error=None,
                 message=status_data.get(
                     "message", f"Training is currently {train_status} for tenant '{tenant_id}'."
                 ),
+                models=status_data.get("models"),
+                metrics=status_data.get("metrics"),
+                winner_model=status_data.get("winner_model"),
+                winner_key=status_data.get("winner_key"),
+                dataset=status_data.get("dataset"),
+                started_at=status_data.get("started_at"),
+                updated_at=updated_at,
             )
         elif train_status == "failed":
+            logger.info("[%s] Status check: failed (error=%s)", tenant_id, status_data.get("error"))
             return OnboardStatusResponse(
                 tenant_id=tenant_id,
                 status="failed",
+                ready=False,
                 has_data=has_data,
                 has_config=has_config,
                 has_model=has_model,
-                model_path=None,
+                model_path=model_path if has_model else None,
+                stage=status_data.get("stage"),
                 error=status_data.get("error"),
                 message=status_data.get(
                     "message", f"Training failed for tenant '{tenant_id}': {status_data.get('error')}"
                 ),
+                models=status_data.get("models"),
+                metrics=status_data.get("metrics"),
+                winner_model=status_data.get("winner_model"),
+                winner_key=status_data.get("winner_key"),
+                dataset=status_data.get("dataset"),
+                started_at=status_data.get("started_at"),
+                updated_at=updated_at,
             )
-        elif train_status == "complete":
+        elif train_status in ("complete", "completed"):
             saved_model_path = status_data.get("model_path") or model_path
+            logger.info("[%s] Status check: completed (winner=%s)", tenant_id, status_data.get("winner_model"))
             return OnboardStatusResponse(
                 tenant_id=tenant_id,
-                status="complete",
+                status="completed",
+                ready=has_model,
                 has_data=has_data,
                 has_config=has_config,
-                has_model=True,
+                has_model=has_model,
                 model_path=saved_model_path,
+                stage=status_data.get("stage", "completed"),
                 error=None,
                 message=status_data.get(
                     "message",
-                    f"Model successfully trained and saved to {saved_model_path} for tenant '{tenant_id}'.",
+                    f"Model successfully trained and saved for tenant '{tenant_id}'.",
                 ),
+                models=status_data.get("models"),
+                metrics=status_data.get("metrics"),
+                winner_model=status_data.get("winner_model"),
+                winner_key=status_data.get("winner_key"),
+                dataset=status_data.get("dataset"),
+                started_at=status_data.get("started_at"),
+                updated_at=updated_at,
             )
         elif train_status in ("ready_to_train", "ready-to-train"):
             return OnboardStatusResponse(
                 tenant_id=tenant_id,
                 status="ready_to_train",
+                ready=False,
                 has_data=has_data,
                 has_config=has_config,
                 has_model=has_model,
@@ -623,25 +622,38 @@ def get_onboarding_status(
                     "message",
                     f"Tenant '{tenant_id}' has reached required data thresholds and is ready to train.",
                 ),
+                models=status_data.get("models"),
+                metrics=status_data.get("metrics"),
+                winner_model=status_data.get("winner_model"),
+                winner_key=status_data.get("winner_key"),
+                dataset=status_data.get("dataset"),
+                started_at=status_data.get("started_at"),
+                updated_at=updated_at,
             )
 
     # 2. Fall back to inferred onboarding state when no status file exists
     if has_model and has_config:
         status_str = "active"
         msg = f"Tenant '{tenant_id}' is active and ready to serve recommendations."
+        ready_flag = True
     elif has_config and has_data:
         status_str = "ready_to_train"
         msg = f"Tenant '{tenant_id}' configuration is confirmed. Call /v1/onboard/train to build model."
+        ready_flag = False
     elif has_data:
         status_str = "needs_configuration"
         msg = f"Tenant '{tenant_id}' dataset is uploaded. Call /v1/onboard/validate to inspect schema."
+        ready_flag = False
     else:
         status_str = "not_started"
         msg = f"Tenant '{tenant_id}' has not uploaded data. Call /v1/onboard/upload to begin."
+        ready_flag = False
 
+    logger.info("[%s] Status check: inferred=%s (ready=%s)", tenant_id, status_str, ready_flag)
     return OnboardStatusResponse(
         tenant_id=tenant_id,
         status=status_str,
+        ready=ready_flag,
         has_data=has_data,
         has_config=has_config,
         has_model=has_model,
@@ -675,21 +687,12 @@ open_router = APIRouter(
 )
 
 
-def _require_local_legacy_key_tools() -> None:
-    """Legacy key discovery/issuance is only for local demos and tests."""
-    if (os.environ.get("AI_POD_ENV", "").strip().lower() == "production"
-            or os.environ.get("MONETIZATION_KEY_GATING", "").strip().lower() in {"1", "true", "yes"}
-            or os.environ.get("STORAGE_BACKEND", "").strip().lower() == "s3"):
-        raise HTTPException(status_code=404, detail="Not found")
-
-
 @open_router.get(
     "/keys",
     summary="List configured tenant authentication keys",
     description="Returns list of configured tenant IDs, their API keys, and key types.",
 )
 def list_tenant_keys() -> list[dict[str, Any]]:
-    _require_local_legacy_key_tools()
     config = load_config()
     records = get_tenant_auth_records(config)
     load_tenant_auth(config)
@@ -706,62 +709,61 @@ def list_tenant_keys() -> list[dict[str, Any]]:
         })
         seen_keys.add(k)
 
-    # Include fallback demo tenant default keys if not configured
-    cfg_tenants = config.get("tenants", {})
-    if isinstance(cfg_tenants, dict):
-        for t in cfg_tenants.keys():
-            default_sk = f"sk-{t}-xxxx"
-            if default_sk not in seen_keys:
-                items.append({
-                    "tenant_id": t,
-                    "api_key": default_sk,
-                    "key_type": "private",
-                    "created_at": None,
-                })
-                TENANT_AUTH_MAPPING[default_sk] = t
-
     return sorted(items, key=lambda x: (x["tenant_id"], x["api_key"]))
 
 
 @open_router.post(
     "/register-key",
     summary="Register a new tenant API key",
-    description="Registers a new tenant_id and API key for onboarding.",
+    description="Registers an API key for the authenticated tenant.",
 )
-def register_tenant_key(payload: RegisterKeyRequest) -> dict[str, Any]:
-    _require_local_legacy_key_tools()
-    tenant_id = payload.tenant_id.strip()
-    if not tenant_id:
-        raise HTTPException(status_code=400, detail="tenant_id cannot be blank")
+def register_tenant_key(
+    payload: RegisterKeyRequest,
+    auth_tenant: str = Depends(get_tenant_for_admin_action),
+) -> dict[str, Any]:
+    # tenant_id is derived strictly from authenticated credentials
+    if payload.tenant_id and payload.tenant_id.strip() != auth_tenant and auth_tenant != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: You can only register keys for your own tenant ('{auth_tenant}').",
+        )
 
-    api_key = payload.api_key.strip() if payload.api_key else f"sk-{tenant_id}-xxxx"
+    target_tenant = payload.tenant_id.strip() if (auth_tenant == "admin" and payload.tenant_id.strip()) else auth_tenant
+
+    if not payload.api_key or not payload.api_key.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="api_key must be provided. Fabricating default demo keys is not permitted.",
+        )
+
+    api_key = payload.api_key.strip()
     key_type = "public" if (payload.key_type == "public" or api_key.startswith("pk-")) else "private"
     now_iso = datetime.now(timezone.utc).isoformat()
 
     record = {
-        "tenant_id": tenant_id,
+        "tenant_id": target_tenant,
         "key_type": key_type,
         "created_at": now_iso,
     }
 
     local_path = resolve_path("config/tenants_auth.local.yaml")
-    data = {}
-    if local_path.exists():
-        with open(local_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+    with atomic_yaml_write_lock(local_path):
+        data = {}
+        if local_path.exists():
+            with open(local_path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
 
-    if "tenants_auth" not in data or not isinstance(data["tenants_auth"], dict):
-        data["tenants_auth"] = {}
+        if "tenants_auth" not in data or not isinstance(data["tenants_auth"], dict):
+            data["tenants_auth"] = {}
 
-    data["tenants_auth"][api_key] = record
-    with open(local_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, sort_keys=False)
+        data["tenants_auth"][api_key] = record
+        atomic_dump_yaml(local_path, data, sort_keys=False, acquire_lock=False)
 
     # Immediately register in in-memory auth cache
     load_tenant_auth()
     return {
         "status": "ok",
-        "tenant_id": tenant_id,
+        "tenant_id": target_tenant,
         "api_key": api_key,
         "key_type": key_type,
         "created_at": now_iso,
@@ -774,7 +776,6 @@ def register_tenant_key(payload: RegisterKeyRequest) -> dict[str, Any]:
     description="Generates and returns both a private organization key and a public client key for the tenant.",
 )
 def issue_keys_endpoint(payload: IssueKeysPayload) -> dict[str, Any]:
-    _require_local_legacy_key_tools()
     tenant_id = payload.tenant_id.strip()
     if not tenant_id:
         raise HTTPException(status_code=400, detail="tenant_id cannot be blank")

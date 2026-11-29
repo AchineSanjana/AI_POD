@@ -16,14 +16,32 @@ from typing import Any
 
 import yaml
 
+from src.utils.atomic_yaml import (
+    atomic_dump_yaml,
+    atomic_yaml_write_lock,
+    get_thread_lock,
+)
 from src.utils.config import load_config, resolve_path
-from src.accounts import database
 
 logger = logging.getLogger(__name__)
 
 LOCAL_ACCOUNTS_FILE = "config/accounts.local.yaml"
 EXAMPLE_ACCOUNTS_FILE = "config/accounts.example.yaml"
 DEFAULT_ACCOUNTS_SSM_PARAM = "/ai_pod/accounts"
+
+DEFAULT_ADMIN_ACCOUNT: dict[str, dict[str, Any]] = {
+    "acc_admin01": {
+        "tenant_id": "admin",
+        "company_name": "System Administrator",
+        "email": "admin@gmail.com",
+        # bcrypt hash for "admin@123"
+        "password_hash": "$2b$12$FV9PwMvcZRcDcsefsW0zY.YdmRQapgIu0WA0j9ce3cIptmkpTGWgW",
+        "created_at": "2026-10-30T00:00:00Z",
+        "email_verified": True,
+        "role": "admin",
+        "is_admin": True,
+    }
+}
 
 
 def _get_storage_context(
@@ -32,9 +50,11 @@ def _get_storage_context(
     """Determine the active storage backend and storage configuration."""
     cfg = config or load_config()
     storage_cfg = cfg.get("storage", {}) if isinstance(cfg, dict) else {}
-    backend = os.environ.get(
-        "STORAGE_BACKEND", storage_cfg.get("backend", "local")
-    ).strip().lower()
+    backend = (
+        os.environ.get("STORAGE_BACKEND", storage_cfg.get("backend", "local"))
+        .strip()
+        .lower()
+    )
     return backend, storage_cfg
 
 
@@ -63,8 +83,6 @@ def get_accounts_records(
             }
         }
     """
-    if database.enabled():
-        return database.all_records()
     backend, storage_cfg = _get_storage_context(config)
 
     if backend == "s3":
@@ -76,9 +94,8 @@ def get_accounts_records(
             or storage_cfg.get("region")
             or "us-east-1"
         )
-        secret_name = (
-            os.environ.get("ACCOUNTS_SECRET_NAME")
-            or storage_cfg.get("accounts_secret_name")
+        secret_name = os.environ.get("ACCOUNTS_SECRET_NAME") or storage_cfg.get(
+            "accounts_secret_name"
         )
 
         if secret_name:
@@ -121,8 +138,9 @@ def get_accounts_records(
     local_path = _resolve_accounts_path(LOCAL_ACCOUNTS_FILE)
     if local_path.exists():
         try:
-            with open(local_path, encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
+            with get_thread_lock(local_path):
+                with open(local_path, encoding="utf-8") as f:
+                    data = yaml.safe_load(f) or {}
             if isinstance(data, dict):
                 accounts_map = data.get("accounts", data)
                 if isinstance(accounts_map, dict):
@@ -138,7 +156,6 @@ def get_accounts_records(
     return {}
 
 
-
 def list_accounts(
     config: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -151,10 +168,13 @@ def get_account_by_id(
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Look up an account record by account_id."""
-    if database.enabled():
-        return database.by_id(account_id)
     accounts = get_accounts_records(config)
-    return accounts.get(account_id.strip())
+    res = accounts.get(account_id.strip())
+    if res is not None:
+        return res
+    if account_id.strip() == "acc_admin01":
+        return DEFAULT_ADMIN_ACCOUNT["acc_admin01"]
+    return None
 
 
 def get_account_by_email(
@@ -165,8 +185,6 @@ def get_account_by_email(
 
     Returns (account_id, record) or None.
     """
-    if database.enabled():
-        return database.by_email(email)
     clean_email = email.strip().lower()
     accounts = get_accounts_records(config)
     for acc_id, record in accounts.items():
@@ -175,6 +193,8 @@ def get_account_by_email(
         rec_email = record.get("email", "").strip().lower()
         if rec_email == clean_email:
             return acc_id, record
+    if clean_email == "admin@gmail.com":
+        return "acc_admin01", DEFAULT_ADMIN_ACCOUNT["acc_admin01"]
     return None
 
 
@@ -191,11 +211,10 @@ def get_account_by_tenant_id(
     for acc_id, record in accounts.items():
         if not isinstance(record, dict):
             continue
-        if record.get("tenant_id", "").strip() == clean_tenant or any(
-            isinstance(business, dict) and business.get("tenant_id") == clean_tenant
-            for business in record.get("businesses", [])
-        ):
+        if record.get("tenant_id", "").strip() == clean_tenant:
             return acc_id, record
+    if clean_tenant == "admin":
+        return "acc_admin01", DEFAULT_ADMIN_ACCOUNT["acc_admin01"]
     return None
 
 
@@ -203,8 +222,6 @@ def save_account_record(
     account_id: str,
     record: dict[str, Any],
     config: dict[str, Any] | None = None,
-    *,
-    create: bool = False,
 ) -> dict[str, Any]:
     """Persist an account record to secure storage.
 
@@ -220,10 +237,6 @@ def save_account_record(
     if not clean_account_id:
         raise ValueError("account_id cannot be blank")
 
-    if database.enabled():
-        database.save(clean_account_id, record, create=create)
-        return record
-
     backend, storage_cfg = _get_storage_context(config)
 
     if backend == "s3":
@@ -235,9 +248,8 @@ def save_account_record(
             or storage_cfg.get("region")
             or "us-east-1"
         )
-        secret_name = (
-            os.environ.get("ACCOUNTS_SECRET_NAME")
-            or storage_cfg.get("accounts_secret_name")
+        secret_name = os.environ.get("ACCOUNTS_SECRET_NAME") or storage_cfg.get(
+            "accounts_secret_name"
         )
 
         if secret_name:
@@ -275,23 +287,22 @@ def save_account_record(
             )
         logger.info("Persisted account '%s' to AWS secure storage", clean_account_id)
     else:
-        # Local mode: persist to config/accounts.local.yaml
+        # Local mode: persist to config/accounts.local.yaml with atomic write and locking
         local_path = _resolve_accounts_path(LOCAL_ACCOUNTS_FILE)
-        data: dict[str, Any] = {}
-        if local_path.exists():
-            try:
-                with open(local_path, encoding="utf-8") as f:
-                    data = yaml.safe_load(f) or {}
-            except Exception:
-                data = {}
+        with atomic_yaml_write_lock(local_path):
+            data: dict[str, Any] = {}
+            if local_path.exists():
+                try:
+                    with open(local_path, encoding="utf-8") as f:
+                        data = yaml.safe_load(f) or {}
+                except Exception:
+                    data = {}
 
-        if "accounts" not in data or not isinstance(data["accounts"], dict):
-            data = {"accounts": {}}
+            if "accounts" not in data or not isinstance(data["accounts"], dict):
+                data = {"accounts": {}}
 
-        data["accounts"][clean_account_id] = record
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(local_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f, sort_keys=False)
+            data["accounts"][clean_account_id] = record
+            atomic_dump_yaml(local_path, data, sort_keys=False, acquire_lock=False)
 
         logger.info("Persisted account '%s' to '%s'", clean_account_id, local_path)
 

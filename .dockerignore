@@ -1,6 +1,8 @@
 # Dependencies and virtual environments
 .venv/
 venv/
+frontend/node_modules/
+frontend/dist/
 env/
 ENV/
 

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api.app import app
-from src.api.auth import TENANT_AUTH_MAPPING, get_current_tenant, load_tenant_auth
+from src.api.auth import TENANT_AUTH_MAPPING, get_current_tenant, get_key_record, load_tenant_auth
 from src.api.recommendations import get_model_for_tenant
 
 
@@ -135,7 +135,7 @@ def test_cross_tenant_spoofing_prevented_in_body_and_query(client: TestClient):
     assert get_rec_ids.issubset(telco_products)
     assert get_rec_ids.isdisjoint(ecom_products)
 
-    # 3. Attempting to query Tenant B's customer ID using Tenant A's key must return 404
+    # 3. Attempting to query Tenant B's customer ID using Tenant A's key must return Tenant A's fallback
     ecom_cust = ecom_model.customers_.iloc[0]["customer_id"]
     cross_resp = client.post(
         "/recommendations",
@@ -145,8 +145,14 @@ def test_cross_tenant_spoofing_prevented_in_body_and_query(client: TestClient):
         },
         headers={"X-API-Key": "sk-telco-xxxx"},
     )
-    assert cross_resp.status_code == 404
-    assert f"Customer '{ecom_cust}' not found for tenant 'telco_default'" in cross_resp.json()["detail"]
+    assert cross_resp.status_code == 200
+    cross_data = cross_resp.json()
+    assert cross_data["tenant_id"] == "telco_default"
+    assert cross_data["fallback"] is True
+    assert cross_data["reason"] == "unknown_customer"
+    cross_rec_ids = {str(r["product_id"]) for r in cross_data["recommendations"]}
+    assert cross_rec_ids.issubset(telco_products)
+    assert cross_rec_ids.isdisjoint(ecom_products)
 
 
 def test_get_tenant_auth_mapping_local_file():
@@ -283,12 +289,13 @@ def test_public_key_rejected_with_403_everywhere_else(client: TestClient):
     assert resp_post_rec.status_code == 403
     assert "Forbidden" in resp_post_rec.json()["detail"]
 
-    # GET /v1/recommendations/{customer_id}
+    # GET /v1/recommendations/{customer_id} is allowed for public keys (JS SDK & Integration)
     resp_path_rec = client.get(
         "/v1/recommendations/any_cust",
         headers={"X-API-Key": public_key},
     )
-    assert resp_path_rec.status_code == 403
+    assert resp_path_rec.status_code == 200
+    assert resp_path_rec.json()["fallback"] is True
 
     # POST /v1/onboard/upload
     resp_upload = client.post(
@@ -405,14 +412,17 @@ def test_public_key_tenant_isolation(client: TestClient):
     ecom_model = get_model_for_tenant("fixture_ecommerce")
     ecom_cust = ecom_model.customers_.iloc[0]["customer_id"]
 
-    # Querying Tenant B's customer with Tenant A's public key must return 404
+    # Querying Tenant B's customer with Tenant A's public key must return fallback for Tenant A
     resp = client.get(
         "/v1/recommendations",
         params={"customer_id": ecom_cust, "tenant_id": "fixture_ecommerce"},
         headers={"X-API-Key": "pk-telco-xxxx"},
     )
-    assert resp.status_code == 404
-    assert f"Customer '{ecom_cust}' not found for tenant 'telco_default'" in resp.json()["detail"]
+    assert resp.status_code == 200
+    resp_data = resp.json()
+    assert resp_data["tenant_id"] == "telco_default"
+    assert resp_data["fallback"] is True
+    assert resp_data["reason"] == "unknown_customer"
 
     # Tracking event with Tenant A's public key is strictly attributed to Tenant A
     track_resp = client.post(
@@ -482,5 +492,112 @@ def test_issue_keys_script_and_endpoint(client: TestClient):
     assert ep_data["tenant_id"] == "endpoint_tenant"
     assert ep_data["private_key"]["key"].startswith("sk-endpoint_tenant-")
     assert ep_data["public_key"]["key"].startswith("pk-endpoint_tenant-")
+
+
+def test_alias_keys_security_and_production_lockout(client: TestClient, monkeypatch):
+    """Step 0.a Verification:
+
+    1. Confirm test alias keys ending with -xxxx are strictly unreachable in production/prod.
+    2. Confirm no alias can grant access to another real tenant.
+    3. Confirm unknown tenant aliases return None (rejected with 401).
+    """
+    # 1. In production, ALL wildcard -xxxx alias keys must be completely blocked
+    for prod_var in ["ENV", "AI_POD_ENV"]:
+        for prod_val in ["production", "prod", "PRODUCTION"]:
+            monkeypatch.setenv(prod_var, prod_val)
+            assert get_key_record("sk-telco-xxxx") is None
+            assert get_key_record("pk-telco-xxxx") is None
+            assert get_key_record("sk-movielens-xxxx") is None
+            assert get_key_record("pk-movielens-xxxx") is None
+            assert get_key_record("sk-ecommerce-xxxx") is None
+            assert get_key_record("pk-ecommerce-xxxx") is None
+
+            # TestClient request with alias key in production returns 401
+            resp = client.get(
+                "/v1/recommendations",
+                params={"customer_id": "cust1"},
+                headers={"X-API-Key": "sk-telco-xxxx"},
+            )
+            assert resp.status_code == 401
+            monkeypatch.delenv(prod_var, raising=False)
+
+    # 2. In development/testing, aliases resolve strictly to their designated tenants
+    monkeypatch.setenv("ENV", "development")
+    monkeypatch.setenv("AI_POD_ENV", "development")
+
+    rec_movie = get_key_record("sk-movielens-xxxx")
+    assert rec_movie is not None
+    assert rec_movie["tenant_id"] == "movielens_demo"
+    assert rec_movie["tenant_id"] != "telco_default"
+
+    rec_ecom = get_key_record("sk-ecommerce-xxxx")
+    assert rec_ecom is not None
+    assert rec_ecom["tenant_id"] == "fixture_ecommerce"
+    assert rec_ecom["tenant_id"] != "movielens_demo"
+
+    rec_telco = get_key_record("sk-telco-xxxx")
+    assert rec_telco is not None
+    assert rec_telco["tenant_id"] == "telco_default"
+    assert rec_telco["tenant_id"] != "movielens_demo"
+
+    # 3. An alias for an unknown/non-configured tenant cannot be exploited
+    assert get_key_record("sk-arbitrary_hacker_tenant-xxxx") is None
+    assert get_key_record("pk-arbitrary_hacker_tenant-xxxx") is None
+
+
+def test_alias_keys_cannot_mutate_catalog_for_real_tenants(client: TestClient, monkeypatch):
+    """Guard 3.b: Demo alias keys (*-xxxx) cannot call catalogue write endpoints (POST/PATCH/DELETE)
+    for real tenants like telco_default, while reads (GET) remain allowed.
+    """
+    from pathlib import Path
+    from starlette.requests import Request
+    from src.api.auth import get_tenant_for_admin_action
+
+    monkeypatch.setenv("ENV", "development")
+    monkeypatch.setenv("AI_POD_ENV", "development")
+
+    # 1. POST /v1/catalog/products with sk-telco-xxxx -> 403 Forbidden
+    resp_post = client.post(
+        "/v1/catalog/products",
+        json={"product_id": "STRAY_DEV_1", "product_name": "Forbidden Device", "price": 999.0},
+        headers={"X-API-Key": "sk-telco-xxxx"},
+    )
+    assert resp_post.status_code == 403
+    assert "Demo alias key" in resp_post.json()["detail"]
+
+    # 2. PATCH /v1/catalog/products/{id} with sk-telco-xxxx -> 403 Forbidden
+    resp_patch = client.patch(
+        "/v1/catalog/products/STRAY_DEV_1",
+        json={"price": 888.0},
+        headers={"X-API-Key": "sk-telco-xxxx"},
+    )
+    assert resp_patch.status_code == 403
+    assert "Demo alias key" in resp_patch.json()["detail"]
+
+    # 3. DELETE /v1/catalog/products/{id} with sk-telco-xxxx -> 403 Forbidden
+    resp_delete = client.delete(
+        "/v1/catalog/products/STRAY_DEV_1",
+        headers={"X-API-Key": "sk-telco-xxxx"},
+    )
+    assert resp_delete.status_code == 403
+    assert "Demo alias key" in resp_delete.json()["detail"]
+
+    # 4. POST /v1/catalog/products with pk-telco-xxxx -> 403 Forbidden (public key lockout)
+    resp_pk_post = client.post(
+        "/v1/catalog/products",
+        json={"product_id": "STRAY_DEV_1", "product_name": "Forbidden Device", "price": 999.0},
+        headers={"X-API-Key": "pk-telco-xxxx"},
+    )
+    assert resp_pk_post.status_code == 403
+
+    # 5. Verify reads (GET) remain allowed for sk-telco-xxxx via auth dependency
+    mock_get_req = Request(scope={"type": "http", "method": "GET", "path": "/v1/catalog/products", "headers": []})
+    resolved = get_tenant_for_admin_action(request=mock_get_req, x_api_key="sk-telco-xxxx")
+    assert resolved == "telco_default"
+
+    # 6. Verify that telco_default has NO catalog.csv created
+    assert not Path("data/catalog/telco_default/catalog.csv").exists()
+
+
 
 

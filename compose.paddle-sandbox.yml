@@ -43,12 +43,10 @@ services:
     environment:
       AI_POD_ENV: staging
       STORAGE_BACKEND: local
-      ACCOUNT_DATABASE_URL: postgresql://aipod:${POSTGRES_PASSWORD}@db:5432/aipod
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}
       BILLING_API_URL: http://billing:8001
       BILLING_INTERNAL_TOKEN: ${BILLING_INTERNAL_TOKEN:?Set BILLING_INTERNAL_TOKEN}
       BILLING_SIGNING_SECRET: ${BILLING_SIGNING_SECRET:?Set BILLING_SIGNING_SECRET}
-      MONETIZATION_KEY_GATING: "true"
     volumes:
       - paddle_sandbox_config:/app/config
       - paddle_sandbox_data:/app/data
