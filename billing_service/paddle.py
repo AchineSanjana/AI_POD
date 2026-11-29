@@ -19,11 +19,14 @@ PLAN_LIMITS = {
 
 TIERS = (
     {"code": "starter", "name": "Starter", "description": "For a first recommendation integration.",
-     "features": ["One business workspace", "100,000 personalized responses", "Standard onboarding"]},
+     "features": ["7-day Paddle trial", "100,000 personalized responses per period",
+                  "1,000,000 accepted events per period", "120 requests per minute"]},
     {"code": "growth", "name": "Pro", "description": "For growing catalogs and traffic.",
-     "features": ["1,000,000 personalized responses", "Higher API rate limit", "More room for event tracking"]},
+     "features": ["7-day Paddle trial", "1,000,000 personalized responses per period",
+                  "10,000,000 accepted events per period", "600 requests per minute"]},
     {"code": "scale", "name": "Advanced", "description": "For larger integrations.",
-     "features": ["5,000,000 personalized responses", "Higher API rate limit", "Capacity review before launch"]},
+     "features": ["7-day Paddle trial", "5,000,000 personalized responses per period",
+                  "50,000,000 accepted events per period", "3,000 requests per minute"]},
 )
 
 

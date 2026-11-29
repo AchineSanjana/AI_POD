@@ -8,6 +8,7 @@ __pycache__/
 # Env vars / secrets
 .env
 .env.paddle-sandbox.local
+.env.paddle-feature.local
 config/tenants_auth.local.yaml
 config/shopify_connections.local.yaml
 config/accounts.local.yaml

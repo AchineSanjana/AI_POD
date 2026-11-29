@@ -22,11 +22,12 @@ def test_portal_and_assets_are_served_from_same_origin():
         assert client.get("/static/portal/portal.js").status_code == 200
 
 
-def test_portal_does_not_present_unavailable_checkout_as_active():
+def test_portal_shows_sandbox_checkout_without_enterprise():
     with TestClient(app) as client:
         page = client.get("/portal").text
-    assert "Live checkout is not available yet" in page
-    assert "No payment is collected in this portal yet" in page
+    assert "PADDLE SANDBOX" in page
+    assert "Starter, Pro &amp; Advanced" in page
+    assert "Enterprise" not in page
     assert 'id="keyDialog"' in page
 
 
