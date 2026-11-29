@@ -42,7 +42,9 @@ export default function CheckoutWelcome() {
           ? `Paddle confirmed your ${plan.plan_code === 'growth' ? 'Pro' : plan.plan_code === 'scale' ? 'Advanced' : 'Starter'} ${plan.status === 'trialing' ? 'trial' : 'subscription'}.`
           : error || 'Paddle sends a signed confirmation to the server. Your plan will appear in the dashboard after that confirmation arrives.'}
       </p>
-      <Link className="btn btn-primary" to="/dashboard/plans">Open plans and billing</Link>
+      <Link className="btn btn-primary" to={plan ? '/dashboard/keys' : '/dashboard/plans'}>
+        {plan ? 'Claim your API keys' : 'Open plans and billing'}
+      </Link>
     </section>
   </main>;
 }

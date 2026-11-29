@@ -20,6 +20,7 @@ from src.api.auth import (
     TENANT_AUTH_MAPPING,
     get_current_tenant,
     get_tenant_for_admin_action,
+    require_package_for_account_key,
     load_tenant_auth,
 )
 from src.utils.atomic_yaml import atomic_dump_yaml, atomic_yaml_write_lock
@@ -729,6 +730,7 @@ def register_tenant_key(
         )
 
     target_tenant = payload.tenant_id.strip() if (auth_tenant == "admin" and payload.tenant_id.strip()) else auth_tenant
+    require_package_for_account_key(target_tenant)
 
     if not payload.api_key or not payload.api_key.strip():
         raise HTTPException(
@@ -775,10 +777,20 @@ def register_tenant_key(
     summary="Issue both private and public API keys for a tenant",
     description="Generates and returns both a private organization key and a public client key for the tenant.",
 )
-def issue_keys_endpoint(payload: IssueKeysPayload) -> dict[str, Any]:
+def issue_keys_endpoint(
+    payload: IssueKeysPayload,
+    auth_tenant: str = Depends(get_tenant_for_admin_action),
+) -> dict[str, Any]:
     tenant_id = payload.tenant_id.strip()
     if not tenant_id:
         raise HTTPException(status_code=400, detail="tenant_id cannot be blank")
+    if auth_tenant != "admin" and tenant_id != auth_tenant:
+        raise HTTPException(status_code=403, detail="You can only issue keys for your own tenant")
+    require_package_for_account_key(tenant_id)
+    from src.accounts.storage import get_account_by_tenant_id
+    from src.utils.key_manager import get_tenant_public_key
+    if get_account_by_tenant_id(tenant_id) and get_tenant_public_key(tenant_id):
+        raise HTTPException(status_code=409, detail="Account keys already exist; use the authenticated rotation endpoint")
 
     try:
         result = issue_tenant_keys(

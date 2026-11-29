@@ -112,6 +112,7 @@ export const getMe = (explicitToken) => {
   return request('/accounts/me', token ? { headers: { Authorization: `Bearer ${token}` } } : {});
 };
 export const regenerateKeys = () => request('/accounts/keys/regenerate', { method: 'POST' });
+export const claimKeys = () => request('/accounts/keys/claim', { method: 'POST' });
 
 // MFA
 export const mfaSetup   = () => request('/accounts/mfa/setup',   { method: 'POST' });
@@ -250,6 +251,6 @@ export const prepareBillingCheckout = (plan_code, interval) =>
     method: 'POST',
     body: JSON.stringify({ plan_code, interval }),
   });
-export const createBillingPortalSession = () =>
-  request('/billing/portal-session', { method: 'POST' });
+export const createBillingPortalSession = (action = 'overview') =>
+  request(`/billing/portal-session?action=${encodeURIComponent(action)}`, { method: 'POST' });
 

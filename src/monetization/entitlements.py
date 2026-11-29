@@ -75,7 +75,7 @@ def get_paddle_catalog() -> dict[str, Any]:
     return document
 
 
-def create_paddle_portal_session(tenant_id: str) -> str:
+def create_paddle_portal_session(tenant_id: str, action: str = "overview") -> str:
     """Ask billing to mint a portal URL for the authenticated account owner."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant_id):
         raise ValueError("Invalid tenant ID")
@@ -86,6 +86,7 @@ def create_paddle_portal_session(tenant_id: str) -> str:
     response = requests.post(
         f"{base_url}/v1/internal/tenants/{tenant_id}/paddle/portal-session",
         headers={"X-Internal-Token": token}, timeout=12.0,
+        params={"action": action},
     )
     response.raise_for_status()
     url = response.json().get("url", "")

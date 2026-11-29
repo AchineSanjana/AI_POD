@@ -37,6 +37,17 @@ const STATUS_LABELS = {
   suspended: 'Subscription inactive',
 };
 
+// Local Vite review when the private billing service is not running. These
+// describe capacity only; the checkout page never invents a currency amount.
+const LOCAL_PREVIEW_TIERS = [
+  { code:'starter', name:'Starter', description:'For a first recommendation integration.',
+    features:['7-day Paddle trial','100,000 personalized responses per period','1,000,000 accepted events per period','120 requests per minute'], priceId:{} },
+  { code:'growth', name:'Pro', description:'For growing catalogs and traffic.',
+    features:['7-day Paddle trial','1,000,000 personalized responses per period','10,000,000 accepted events per period','600 requests per minute'], priceId:{} },
+  { code:'scale', name:'Advanced', description:'For larger integrations.',
+    features:['7-day Paddle trial','5,000,000 personalized responses per period','50,000,000 accepted events per period','3,000 requests per minute'], priceId:{} },
+];
+
 export default function Plans() {
   const { user } = useAuth();
   const [catalog, setCatalog] = useState(null);
@@ -111,7 +122,12 @@ export default function Plans() {
           setPaddle(instance);
         }
       } catch (error) {
-        if (active) setMessage(error.message || 'Could not load Paddle sandbox prices.');
+        if (active && import.meta.env.DEV && error?.status === 503) {
+          setCatalog({ tiers: LOCAL_PREVIEW_TIERS, previewOnly: true });
+          setMessage('Local preview: start the billing service to show Paddle prices and test checkout.');
+        } else if (active) {
+          setMessage(error.message || 'Could not load Paddle sandbox prices.');
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -151,11 +167,11 @@ export default function Plans() {
     }
   }
 
-  async function manageSubscription() {
+  async function manageSubscription(action = 'overview') {
     setBusy('portal');
     setMessage('Opening Paddle customer portal…');
     try {
-      const { url } = await createBillingPortalSession();
+      const { url } = await createBillingPortalSession(action);
       const parsed = new URL(url);
       if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.paddle.com')) {
         throw new Error('Paddle returned an invalid portal address.');
@@ -188,14 +204,20 @@ export default function Plans() {
           <p>{subscription?.plan_code && subscription.plan_code !== 'trial'
             ? `${catalog?.tiers.find((tier) => tier.code === subscription.plan_code)?.name || subscription.plan_code} plan`
             : 'Choose a plan below to start a Paddle sandbox checkout.'}</p>
+          {subscription?.scheduled_change_action === 'cancel' &&
+            <p>Cancellation is scheduled. Your trial or paid access continues until Paddle ends the subscription.</p>}
         </div>
         <div className="billing-current-actions">
           <button className="btn btn-secondary btn-sm" type="button" onClick={refreshStatus}>
             <RefreshCw size={15}/> Refresh status
           </button>
-          {hasPlan && <button className="btn btn-primary btn-sm" type="button" disabled={busy === 'portal'} onClick={manageSubscription}>
+          {hasPlan && <button className="btn btn-primary btn-sm" type="button" disabled={busy === 'portal'} onClick={() => manageSubscription('overview')}>
             <CreditCard size={15}/> Manage payment and subscription
           </button>}
+          {hasPlan && subscription?.status === 'trialing' && subscription?.scheduled_change_action !== 'cancel' &&
+            <button className="btn btn-secondary btn-sm" type="button" disabled={busy === 'portal'} onClick={() => manageSubscription('cancel')}>
+              Cancel before trial ends
+            </button>}
         </div>
       </section>
 
@@ -214,23 +236,24 @@ export default function Plans() {
       <div className="billing-grid">
         {loading ? <p className="billing-loading">Loading localized Paddle prices…</p> :
           catalog?.tiers.map((tier) => {
-            const priceId = tier.priceId[interval];
+            const priceId = tier.priceId?.[interval];
             return <article className={`card billing-card ${tier.code === 'growth' ? 'billing-featured' : ''}`} key={tier.code}>
               {tier.code === 'growth' && <span className="billing-popular">POPULAR</span>}
               <h4>{tier.name}</h4>
               <p className="billing-description">{tier.description}</p>
-              <div className="billing-price">{prices[priceId]}</div>
-              <span className="billing-period">per {interval === 'month' ? 'month' : 'year'} · Paddle localized total</span>
+              <div className="billing-price">{catalog.previewOnly ? 'Price available in sandbox' : prices[priceId]}</div>
+              <span className="billing-period">{catalog.previewOnly ? 'Local UI preview' : `per ${interval === 'month' ? 'month' : 'year'} · Paddle localized total`}</span>
               <ul>{tier.features.map((feature) => <li key={feature}><Check size={15}/>{feature}</li>)}</ul>
               <button className="btn btn-primary" type="button"
                 disabled={!!busy || !prices[priceId] || hasPlan}
                 onClick={() => subscribe(tier)}>
-                {busy === tier.code ? 'Opening checkout…' : hasPlan ? 'Plan already active' : `Subscribe to ${tier.name}`}
+                {catalog.previewOnly ? 'Checkout needs sandbox service' : busy === tier.code ? 'Opening checkout…' : hasPlan ? 'Plan already active' : `Subscribe to ${tier.name}`}
               </button>
             </article>;
           })}
       </div>
       <p className="billing-footnote">Paddle calculates the displayed amount for your location, including applicable tax. Sandbox card: 4242 4242 4242 4242, any future expiry, and any valid CVC. Package access updates after Paddle's verified webhook.</p>
+      <p className="billing-footnote">Cancel in Paddle before the trial ends to stop its first charge. The cancellation is scheduled for the trial end, so access remains until then. Your card is managed separately in the Paddle customer portal; cancellation does not automatically delete it.</p>
     </div>
   );
 }

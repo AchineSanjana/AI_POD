@@ -251,7 +251,7 @@ def test_portal_session_uses_authenticated_tenant_lookup(monkeypatch):
     calls = []
     monkeypatch.setenv("BILLING_INTERNAL_TOKEN", "x" * 32)
     monkeypatch.setattr(billing_app, "create_portal_session_url",
-                        lambda customer_id, subscription_ids: calls.append((customer_id, subscription_ids))
+                        lambda customer_id, subscription_ids, action: calls.append((customer_id, subscription_ids, action))
                         or "https://customer-portal.paddle.com/example")
     app.dependency_overrides[billing_app.get_connection] = lambda: PortalConnection()
     try:
@@ -264,7 +264,7 @@ def test_portal_session_uses_authenticated_tenant_lookup(monkeypatch):
                                      json={"customer_id": "ctm_attacker"})
             assert authorized.status_code == 200
             assert authorized.json()["url"].startswith("https://")
-            assert calls == [("ctm_server", ["sub_server"])]
+            assert calls == [("ctm_server", ["sub_server"], "overview")]
     finally:
         app.dependency_overrides.clear()
 

@@ -49,6 +49,18 @@ def is_real_tenant(tenant_id: str) -> bool:
     return True
 
 
+def require_package_for_account_key(tenant_id: str) -> None:
+    """Reject issued account keys when their Paddle package is inactive."""
+    if os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() not in {"1", "true", "yes"}:
+        return
+    from src.accounts.storage import get_account_by_tenant_id
+    if tenant_id == "admin" or get_account_by_tenant_id(tenant_id) is None:
+        return  # Built-in demo/system tenants have no company billing account.
+    from src.monetization.access import paid_plan_allowed
+    if not paid_plan_allowed(tenant_id):
+        raise HTTPException(status_code=403, detail="A selected, active Paddle plan is required for API access")
+
+
 def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
     """Check whether an HTTP request (method + path) is permitted for a given key type.
 
@@ -287,6 +299,7 @@ def get_current_tenant(
                     ),
                 )
 
+    require_package_for_account_key(record["tenant_id"])
     return record["tenant_id"]
 
 
@@ -318,6 +331,7 @@ def get_public_key_tenant(
             detail="Forbidden: This endpoint is authenticated by a public API key only.",
         )
 
+    require_package_for_account_key(record["tenant_id"])
     return record["tenant_id"]
 
 
@@ -375,6 +389,7 @@ def get_tenant_for_admin_action(
                         ),
                     )
 
+        require_package_for_account_key(resolved_tenant)
         return resolved_tenant
 
     # 2. Inspect session JWT (Authorization: Bearer <token> or X-Session-Token)

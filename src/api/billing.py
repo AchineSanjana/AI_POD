@@ -90,18 +90,23 @@ def status(
         "rate_limit_rpm": snapshot.get("rate_limit_rpm"),
         "usage": snapshot.get("usage", {}),
         "stale": snapshot.get("stale", False),
+        "scheduled_change_action": snapshot.get("scheduled_change_action"),
+        "scheduled_change_at": snapshot.get("scheduled_change_at"),
     }
 
 
 @router.post("/portal-session")
 def portal_session(
     response: Response,
+    action: str = "overview",
     account: dict[str, Any] = Depends(get_current_account),
 ) -> dict[str, str]:
     """Resolve Paddle customer ownership from the login session on the server."""
     response.headers["Cache-Control"] = "no-store"
+    if action not in {"overview", "cancel"}:
+        raise HTTPException(status_code=400, detail="Invalid portal action")
     try:
-        return {"url": create_paddle_portal_session(account["tenant_id"])}
+        return {"url": create_paddle_portal_session(account["tenant_id"], action)}
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 409:
             raise HTTPException(status_code=409, detail="No Paddle subscription exists for this account") from exc

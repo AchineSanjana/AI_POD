@@ -77,6 +77,7 @@ def get_connection():
 @app.post("/v1/internal/tenants/{tenant_id}/paddle/portal-session")
 def create_paddle_portal_session(
     tenant_id: str,
+    action: str = "overview",
     _: None = Depends(require_internal_token),
     conn: Any = Depends(get_connection),
 ) -> dict[str, str]:
@@ -98,7 +99,7 @@ def create_paddle_portal_session(
     customer_id = rows[0]["customer_id"]
     subscription_ids = [row["subscription_id"] for row in rows if row["customer_id"] == customer_id]
     try:
-        url = create_portal_session_url(customer_id, subscription_ids)
+        url = create_portal_session_url(customer_id, subscription_ids, action)
     except ValueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
@@ -167,6 +168,18 @@ def get_tenant_snapshot(conn: Any, tenant_id: str, now: datetime | None = None) 
         "observed_at": issued.isoformat(),
         "expires_at": (issued + timedelta(seconds=60)).isoformat(),
     }
+    subscription = conn.execute(
+        "SELECT s.scheduled_change_action, s.scheduled_change_at FROM paddle_checkout_intents AS i "
+        "JOIN paddle_subscriptions AS s ON s.subscription_id = i.subscription_id "
+        "WHERE i.tenant_id = %s AND i.status IN ('paid', 'trialing') "
+        "ORDER BY i.updated_at DESC LIMIT 1", (owner_id,),
+    ).fetchone()
+    if subscription:
+        snapshot["scheduled_change_action"] = subscription["scheduled_change_action"]
+        snapshot["scheduled_change_at"] = (
+            subscription["scheduled_change_at"].isoformat()
+            if subscription["scheduled_change_at"] else None
+        )
     if policy["plan_code"] == "trial":
         trial = conn.execute(
             "SELECT grant_id, package_preference, started_at, expires_at "

@@ -72,7 +72,7 @@ def verify_signature(body: bytes, header: str, secret: str) -> bool:
         return False
 
 
-def create_portal_session_url(customer_id: str, subscription_ids: list[str]) -> str:
+def create_portal_session_url(customer_id: str, subscription_ids: list[str], action: str = "overview") -> str:
     """Mint a fresh Paddle-hosted URL using a server-only sandbox API key."""
     if os.environ.get("PADDLE_ENV") != "sandbox":
         raise ValueError("Set PADDLE_ENV=sandbox before creating a customer portal session")
@@ -83,7 +83,15 @@ def create_portal_session_url(customer_id: str, subscription_ids: list[str]) -> 
     session = client.customer_portal_sessions.create(
         customer_id, CreateCustomerPortalSession(subscription_ids=subscription_ids),
     )
-    url = session.urls.general.overview
+    if action == "cancel":
+        subscription = next((item for item in session.urls.subscriptions if item.id == subscription_ids[0]), None)
+        if not subscription:
+            raise ValueError("Paddle did not return a cancellation link")
+        url = subscription.cancel_subscription
+    elif action == "overview":
+        url = session.urls.general.overview
+    else:
+        raise ValueError("Invalid customer portal action")
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".paddle.com"):
         raise ValueError("Paddle returned an invalid customer portal URL")

@@ -26,6 +26,8 @@ class FakeConnection:
                 "spend_cap_usd_cents": 0, "revision": 1,
             }
             return SimpleNamespace(fetchone=lambda: row)
+        if "FROM paddle_checkout_intents AS i" in sql:
+            return SimpleNamespace(fetchone=lambda: None)
         assert args == ("tenant_a", "tenant_a", date(2026, 11, 1), date(2026, 12, 1))
         return SimpleNamespace(fetchall=lambda: [
             {"metric": "recommendation_personalized", "total": 42},
@@ -68,6 +70,8 @@ def test_child_business_uses_owner_package_and_pooled_usage():
                     "rate_limit_rpm": 20, "allow_overage": False,
                     "spend_cap_usd_cents": None, "revision": 1,
                 })
+            if "FROM paddle_checkout_intents AS i" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
             assert args == ("owner", "owner", date(2026, 11, 1), date(2026, 12, 1))
             return SimpleNamespace(fetchall=lambda: [{"metric": "recommendation_personalized", "total": 70}])
 

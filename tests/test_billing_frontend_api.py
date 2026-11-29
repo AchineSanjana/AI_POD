@@ -29,8 +29,8 @@ def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
         seen.append((tenant, plan, interval))
         return {"environment": "sandbox", "price_id": "pri_server_selected", "intent_id": "intent"}
 
-    def portal(tenant):
-        seen.append((tenant, "portal"))
+    def portal(tenant, action):
+        seen.append((tenant, "portal", action))
         return "https://customer-portal.paddle.com/example"
 
     monkeypatch.setattr("src.api.billing.create_paddle_checkout", checkout)
@@ -48,6 +48,9 @@ def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
             assert result.json()["price_id"] == "pri_server_selected"
             assert client.get("/v1/billing/status").json()["status"] == "trialing"
             assert client.post("/v1/billing/portal-session").json()["url"].startswith("https://")
+            assert client.post("/v1/billing/portal-session?action=cancel").status_code == 200
     finally:
         app.dependency_overrides.clear()
-    assert seen == [("signed_in_company", "starter", "year"), ("signed_in_company", "portal")]
+    assert seen == [("signed_in_company", "starter", "year"),
+                    ("signed_in_company", "portal", "overview"),
+                    ("signed_in_company", "portal", "cancel")]

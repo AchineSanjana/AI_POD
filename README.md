@@ -140,6 +140,11 @@ Paddle sandbox feature adds authenticated `/v1/billing/*` routes and a
 existing account flow. See `docs/telco_monetization_feature.md` for the
 isolated sandbox stack and checkout instructions.
 
+In the isolated Paddle stack, signup creates no API keys. Completing a selected
+plan's checkout starts its Paddle trial; a verified webhook unlocks a one-time
+key claim on the API Keys page. Customers can cancel the trial from Paddle's
+hosted portal before its first billing date.
+
 Start the FastAPI serving service:
 
 ```bash

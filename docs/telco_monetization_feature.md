@@ -8,6 +8,34 @@ signup and login pages, then choose a plan at `/dashboard/plans`.
 
 ## Local sandbox stack
 
+### Review the plans on a teammate's computer without Docker
+
+Run the normal project commands in two terminals:
+
+```powershell
+$env:BILLING_PACKAGE_FIRST_KEYS = "true"
+$env:BILLING_ACCESS_ENFORCEMENT = "true"
+venv\Scripts\python.exe -m uvicorn src.api.app:app --host 127.0.0.1 --port 8000 --reload
+```
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`, sign in, and select **Plans & Billing**. Vite
+shows all three tiers, limits, and trial/cancellation guidance. If the private
+billing service is absent, the development screen clearly says **Local preview**;
+it shows no invented price and disables checkout. This is enough to review the
+frontend and merge the branch. Actual Paddle prices, card checkout, webhooks,
+and key claiming require a connected sandbox billing service and a public HTTPS
+webhook URL. Deployment of the main app belongs to the deployment owner.
+Keep both billing flags enabled when deploying monetization; otherwise the
+legacy signup behavior still issues keys immediately.
+
+### Isolated payment test stack
+
 The existing `ai_pod` Docker project uses port 8080. The feature stack uses a
 different project name, port 8081, and its own Postgres and application volumes.
 Its ignored `.env.paddle-feature.local` holds this stack's webhook secret.
@@ -21,11 +49,19 @@ Open `http://127.0.0.1:8081/signup` to create an account, then sign in and open
 and annual prices and opens Paddle sandbox checkout. The Mobitel demo is at
 `http://127.0.0.1:8081/telco`.
 
-The Paddle sandbox catalog has a seven day trial on each paid price. Use test
-card `4242 4242 4242 4242`, any future expiry, and any valid CVC. Access is
-granted only after a signed webhook updates the subscription. The success route
-is `/welcome`; the Plans page can refresh the mirrored package status. No live
-payment is taken.
+The Paddle sandbox catalog has a seven day trial on each paid price. Signup
+creates an account without API keys or a trial. The customer selects Starter,
+Pro, or Advanced and completes Paddle checkout using test card
+`4242 4242 4242 4242`, any future expiry, and any valid CVC. A verified Paddle
+webhook grants trial access. The success route is `/welcome`; the customer then
+opens **API Keys** and claims the key pair once. Existing company keys cannot
+call the API while their Paddle plan is inactive. No live payment is taken.
+
+The **Cancel before trial ends** button opens Paddle's hosted cancellation page.
+Cancel before the trial ends to stop the first charge. Access continues until
+Paddle changes the subscription status at the end of the trial. The customer
+can manage or remove a saved card separately in the Paddle customer portal;
+canceling the subscription does not itself delete the card.
 
 ## Public tunnel
 

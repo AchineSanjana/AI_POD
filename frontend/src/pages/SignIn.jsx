@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { login as apiLogin, loginMfa, getMe, resendVerification, onboardStatus } from '../api/client';
+import { login as apiLogin, loginMfa, getMe, getBillingStatus, resendVerification, onboardStatus } from '../api/client';
 import { Zap, Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, CheckCircle2 } from 'lucide-react';
 
 export default function SignIn() {
@@ -48,6 +48,13 @@ export default function SignIn() {
       if (isAdmin) {
         window.location.href = '/ui';
       } else {
+        if (me?.billing_required) {
+          const packageStatus = await getBillingStatus().catch(() => null);
+          if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
+            navigate('/dashboard/plans');
+            return;
+          }
+        }
         let targetRoute = '/dashboard';
         try {
           const statusRes = await onboardStatus();
@@ -106,6 +113,13 @@ export default function SignIn() {
       if (isAdmin) {
         window.location.href = '/ui';
       } else {
+        if (me?.billing_required) {
+          const packageStatus = await getBillingStatus().catch(() => null);
+          if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
+            navigate('/dashboard/plans');
+            return;
+          }
+        }
         let targetRoute = '/dashboard';
         try {
           const statusRes = await onboardStatus();

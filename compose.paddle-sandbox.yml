@@ -47,6 +47,8 @@ services:
       BILLING_API_URL: http://billing:8001
       BILLING_INTERNAL_TOKEN: ${BILLING_INTERNAL_TOKEN:?Set BILLING_INTERNAL_TOKEN}
       BILLING_SIGNING_SECRET: ${BILLING_SIGNING_SECRET:?Set BILLING_SIGNING_SECRET}
+      BILLING_PACKAGE_FIRST_KEYS: "true"
+      BILLING_ACCESS_ENFORCEMENT: "true"
     volumes:
       - paddle_sandbox_config:/app/config
       - paddle_sandbox_data:/app/data

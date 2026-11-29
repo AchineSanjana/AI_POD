@@ -34,6 +34,7 @@ export function AuthProvider({ children }) {
   const logout = () => {
     localStorage.removeItem('aipod_token');
     localStorage.removeItem('aipod_pk');
+    localStorage.removeItem('aipod_sk');
     setUser(null);
   };
 

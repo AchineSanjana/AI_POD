@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { regenerateKeys } from '../../api/client';
+import { Link } from 'react-router-dom';
+import { claimKeys, getBillingStatus, regenerateKeys } from '../../api/client';
 import KeyDisplay from '../../components/KeyDisplay';
 import { RefreshCw, ShieldAlert, Check, EyeOff } from 'lucide-react';
 
@@ -13,6 +14,7 @@ export default function ApiKeys() {
   const [storedSk,   setStoredSk]   = useState(() => localStorage.getItem('aipod_sk'));
   const [dismissed,  setDismissed]  = useState(false);
   const [error,      setError]      = useState('');
+  const [planAllowed, setPlanAllowed] = useState(!user?.billing_required);
 
   // Remove aipod_sk from localStorage when user leaves this page
   useEffect(() => {
@@ -21,8 +23,16 @@ export default function ApiKeys() {
     };
   }, []);
 
-  const pk = newKeys?.public_key || user?.public_key || localStorage.getItem('aipod_pk') || '';
-  const sk = !dismissed ? (storedSk || newKeys?.private_key || null) : null;
+  useEffect(() => {
+    if (!user?.billing_required) return;
+    getBillingStatus().then((status) => {
+      setPlanAllowed(['active', 'trialing'].includes(status?.status) &&
+        ['starter', 'growth', 'scale'].includes(status?.plan_code));
+    }).catch(() => setPlanAllowed(false));
+  }, [user?.billing_required]);
+
+  const pk = planAllowed ? (newKeys?.public_key || user?.public_key || localStorage.getItem('aipod_pk') || '') : '';
+  const sk = planAllowed && !dismissed ? (storedSk || newKeys?.private_key || null) : null;
 
   const handleDismissSk = () => {
     localStorage.removeItem('aipod_sk');
@@ -37,6 +47,7 @@ export default function ApiKeys() {
     try {
       const data = await regenerateKeys();
       setNewKeys(data);
+      setPlanAllowed(true);
       localStorage.setItem('aipod_pk', data.public_key);
       // Remove from localStorage; only held in component state during this view
       localStorage.removeItem('aipod_sk');
@@ -49,6 +60,23 @@ export default function ApiKeys() {
       setConfirm(false);
     } catch (err) {
       setError(err?.message || 'Failed to regenerate keys');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClaim = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await claimKeys();
+      setNewKeys(data);
+      setStoredSk(data.private_key);
+      localStorage.setItem('aipod_pk', data.public_key);
+      setUser(prev => prev ? { ...prev, public_key: data.public_key, has_private_key: true } : prev);
+      setSuccess(true);
+    } catch (err) {
+      setError(err?.message || 'Paddle has not confirmed your plan yet.');
     } finally {
       setLoading(false);
     }
@@ -67,6 +95,23 @@ export default function ApiKeys() {
         </div>
       )}
       {error && <div className="alert alert-error mb-6">{error}</div>}
+      {user?.billing_required && !planAllowed && <div className="card mb-6" style={{ padding:24 }}>
+        <h4>Choose a plan before using API keys</h4>
+        <p style={{ margin:'10px 0 18px', color:'var(--text-secondary)' }}>A Paddle trial starts after checkout for Starter, Pro, or Advanced. Existing keys stay inactive until Paddle confirms your plan.</p>
+        <Link className="btn btn-primary btn-sm" to="/dashboard/plans">View plans</Link>
+      </div>}
+      {!user?.public_key && !newKeys && <div className="card mb-6" style={{ padding:24 }}>
+        <h4>Unlock your API keys</h4>
+        <p style={{ margin:'10px 0 18px', color:'var(--text-secondary)' }}>
+          Choose a plan to start its seven-day Paddle trial. After Paddle confirms it, claim your public and private keys here.
+        </p>
+        <div style={{ display:'flex', gap:10, flexWrap:'wrap' }}>
+          <Link className="btn btn-secondary btn-sm" to="/dashboard/plans">View plans</Link>
+          <button className="btn btn-primary btn-sm" onClick={handleClaim} disabled={loading}>
+            {loading ? 'Checking plan...' : 'Claim API keys'}
+          </button>
+        </div>
+      </div>}
 
       {/* Keys */}
       <div className="card mb-6">
@@ -161,7 +206,7 @@ export default function ApiKeys() {
       </div>
 
       {/* Danger zone */}
-      <div className="card" style={{ border:'1px solid rgba(239,68,68,.25)', background:'rgba(239,68,68,.03)' }}>
+      {planAllowed && user?.has_private_key && <div className="card" style={{ border:'1px solid rgba(239,68,68,.25)', background:'rgba(239,68,68,.03)' }}>
         <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:16 }}>
           <ShieldAlert size={18} color="var(--danger)"/>
           <h4 style={{ color:'var(--danger)' }}>Rotate Keys</h4>
@@ -181,7 +226,7 @@ export default function ApiKeys() {
             <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(false)}>Cancel</button>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

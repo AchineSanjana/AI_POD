@@ -34,6 +34,7 @@ from src.accounts.service import (
     InvalidEmailError,
     InvalidMfaCodeError,
     WeakPasswordError,
+    claim_account_keys,
     disable_account_mfa,
     enable_account_mfa,
     get_account_me_profile,
@@ -84,15 +85,15 @@ class AccountSignupResponse(BaseModel):
     email_dispatched: bool = Field(
         False, description="Whether verification email was delivered via SMTP"
     )
-    private_key: str = Field(
-        ...,
+    private_key: str | None = Field(
+        None,
         description=(
             "Private API key (sk-...). Disclosed strictly once upon signup; "
             "not retrievable in plaintext again."
         ),
     )
-    public_key: str = Field(
-        ...,
+    public_key: str | None = Field(
+        None,
         description="Public API key (pk-...). Permitted for client-side SDK tracking.",
     )
     note: str = Field(
@@ -229,8 +230,8 @@ class AccountMeResponse(BaseModel):
 
     company_name: str = Field(..., description="Display or trading name of the company")
     tenant_id: str = Field(..., description="Associated tenant identifier")
-    public_key: str = Field(
-        ...,
+    public_key: str | None = Field(
+        None,
         description="Public API key (pk-...). Permitted for client-side SDK tracking.",
     )
     email_verified: bool = Field(
@@ -247,6 +248,7 @@ class AccountMeResponse(BaseModel):
     has_private_key: bool = Field(
         default=False, description="Whether private API key exists in storage"
     )
+    billing_required: bool = Field(default=False, description="Whether a selected Paddle plan is required")
 
 
 class AccountKeysRegenerateResponse(BaseModel):
@@ -681,3 +683,14 @@ def regenerate_keys(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to regenerate keys",
         )
+
+
+@router.post("/keys/claim", response_model=AccountKeysRegenerateResponse)
+def claim_keys(
+    current_account: dict[str, Any] = Depends(get_current_account),
+) -> AccountKeysRegenerateResponse:
+    """Reveal the first pair only after the verified Paddle trial or plan exists."""
+    try:
+        return AccountKeysRegenerateResponse(**claim_account_keys(current_account["account_id"]))
+    except AccountError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

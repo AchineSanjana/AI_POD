@@ -2,7 +2,7 @@
 
 ## Paddle sandbox checkout
 
-The portal uses Paddle.js in sandbox mode for Starter, Pro (internal code
+The React Plans & Billing page uses Paddle.js in sandbox mode for Starter, Pro (internal code
 `growth`), and Advanced (internal code `scale`). In a Paddle Sandbox account,
 create monthly and yearly prices for each package, then create a client-side
 token under **My account > Settings > Authentication**. Set `PADDLE_ENV=sandbox`,
@@ -10,20 +10,20 @@ token under **My account > Settings > Authentication**. Set `PADDLE_ENV=sandbox`
 on the billing API. The environment is required; an unset or non-sandbox value
 blocks checkout. Set a default payment link in **Checkout > Checkout
 configuration** to your HTTPS checkout page. The client token and price IDs
-are returned to the browser; the webhook secret never is. The portal shows
+are returned to the browser; the webhook secret never is. The Plans page shows
 only Paddle's `PricePreview()` formatted totals and opens the exact selected
 price ID in a one-page overlay. The browser redirects to `/welcome` on checkout
 completion, but only the signed webhook activates access.
 
-Create a URL notification destination for `transaction.completed`,
-`subscription.updated`, and `subscription.canceled`. Route its public HTTPS URL
+Create a URL notification destination for `customer.created/updated`,
+`transaction.completed`, and `subscription.created/updated/canceled`. Route its public HTTPS URL
 to this billing API at `/v1/paddle/webhook`, and store its secret as
 `PADDLE_SANDBOX_WEBHOOK_SECRET`. Keep the internal billing routes private. The
 engine still reaches them through `BILLING_API_URL`. Apply the updated
 `schema.sql` before testing.
 
 The engine requests a random checkout intent tied to the logged-in company and
-selected price. The portal opens Paddle Checkout with that intent in custom
+selected price. The React page opens Paddle Checkout with that intent in custom
 data. A checkout completion in the browser never grants access. The billing
 service verifies Paddle's HMAC signature, matches the intent and catalog price,
 and records the event once before activating the entitlement. Subscription
@@ -39,6 +39,20 @@ company verification, shared atomic quotas, invoice and tax decisions,
 reconciliation, and live Paddle approval.
 
 ## Package-first API keys (staged)
+
+The isolated sandbox stack sets `BILLING_PACKAGE_FIRST_KEYS=true` and
+`BILLING_ACCESS_ENFORCEMENT=true` on the engine. Signup creates an account but
+no API keys. Selecting a Paddle plan and completing its seven-day trial checkout
+creates a `trialing` subscription. The signed webhook mirrors that subscription;
+only then can the account owner claim its first key pair at
+`POST /v1/accounts/keys/claim`. Existing company keys are rejected when their
+plan is inactive. A scheduled cancellation keeps access until Paddle changes
+the subscription status to `canceled`. The Plans screen links to Paddle's hosted
+cancellation and card management pages. Canceling does not automatically remove
+the saved card.
+
+The older internal trial grant route below remains for legacy integrations and
+is not used by the React signup or Paddle checkout flow.
 
 Apply the updated `schema.sql` to create `trial_grants` and `billing_account_tenants`. The private billing API accepts `POST /v1/internal/tenants/{tenant_id}/trial` with the internal token and `{"package_preference":"starter"}` or `growth`. A unique owner trial grant makes retries idempotent: the first 14-day UTC clock and package preference are retained. The signed entitlement response includes the grant ID and exact `trial_expires_at` timestamp. Business tenants are linked through `POST /v1/internal/tenants/{tenant_id}/billing-account` and share the owner's package and pooled usage; they cannot start a separate trial.
 
