@@ -83,6 +83,8 @@ def test_offer_order_changes_with_customer_history_and_live_purchase(tmp_path, m
 
 def test_recent_click_changes_offer_order_without_retraining(tmp_path, monkeypatch):
     storage = LocalStorage(tmp_path)
+    storage.write_file("data/processed/demo/interactions.csv",
+                       ("customer_id,product_id,weight\n" + "alice,headphones,20\n" * 5).encode())
     products = {
         "headphones": _product("headphones", "Audio", 75),
         "lamp": _product("lamp", "Home", 75),

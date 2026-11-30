@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import csv
 from datetime import datetime, timezone
 import io
@@ -17,6 +16,13 @@ logger = logging.getLogger(__name__)
 
 EVENT_WEIGHTS = {"view": 1.0, "click": 3.0, "add_to_cart": 5.0, "purchase": 8.0}
 MAX_TELEMETRY_FILES = 300
+
+
+class OfferSignals(dict[str, float]):
+    """Product preferences plus the customer's most recent high-intent action."""
+
+    recent_product_id: str | None = None
+    recent_at: datetime | None = None
 
 
 def _recent_weight(record: dict, now: datetime) -> float:
@@ -35,7 +41,7 @@ def _recent_weight(record: dict, now: datetime) -> float:
 def customer_offer_signals(
     tenant_id: str, customer_id: str, storage: StorageBackend,
     now: datetime | None = None,
-) -> dict[str, float]:
+) -> OfferSignals:
     """Combine saved training interactions with recent tracked customer events.
 
     The processed CSV is the historical source. The latest telemetry parts and the
@@ -43,7 +49,7 @@ def customer_offer_signals(
     The part-file limit bounds request work for large tenants.
     """
     current = now or datetime.now(timezone.utc)
-    scores: dict[str, float] = defaultdict(float)
+    scores: OfferSignals = OfferSignals()
     path = f"data/processed/{tenant_id}/interactions.csv"
     if storage.exists(path):
         try:
@@ -59,7 +65,7 @@ def customer_offer_signals(
                 except (TypeError, ValueError):
                     weight = 1.0
                 if math.isfinite(weight) and weight > 0:
-                    scores[product_id] += min(weight, 20.0)
+                    scores[product_id] = scores.get(product_id, 0.0) + min(weight, 20.0)
         except (OSError, UnicodeError, csv.Error) as exc:
             logger.warning("Could not read offer history for %s: %s", tenant_id, exc)
 
@@ -69,7 +75,16 @@ def customer_offer_signals(
             return
         product_id = str(record.get("product_id") or "").strip()
         if product_id:
-            scores[product_id] += _recent_weight(record, current)
+            scores[product_id] = scores.get(product_id, 0.0) + _recent_weight(record, current)
+            if str(record.get("event_type") or "").lower() in {"click", "add_to_cart", "purchase"}:
+                try:
+                    occurred = datetime.fromisoformat(str(record.get("ts") or "").replace("Z", "+00:00"))
+                    occurred = occurred.astimezone(timezone.utc)
+                except (ValueError, TypeError):
+                    return
+                if occurred <= current and (scores.recent_at is None or occurred > scores.recent_at):
+                    scores.recent_product_id = product_id
+                    scores.recent_at = occurred
 
     with _BUFFER_LOCK:
         pending = [record.copy() for record in _BUFFER if record.get("tenant_id") == tenant_id]
@@ -87,4 +102,4 @@ def customer_offer_signals(
                     continue
     except (OSError, UnicodeError) as exc:
         logger.warning("Could not read recent offer events for %s: %s", tenant_id, exc)
-    return dict(scores)
+    return scores

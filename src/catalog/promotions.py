@@ -98,6 +98,9 @@ def rank_offers(active_products: dict[str, dict[str, Any]],
     candidates = []
     rank = {str(item["product_id"]): index for index, item in enumerate(personalized_products)}
     signals = customer_signals or {}
+    recent_product_id = getattr(customer_signals, "recent_product_id", None)
+    recent_at = getattr(customer_signals, "recent_at", None)
+    current = now or datetime.now(timezone.utc)
     categories: Counter[str] = Counter()
     brands: Counter[str] = Counter()
     for index, item in enumerate(personalized_products[:30]):
@@ -126,6 +129,9 @@ def rank_offers(active_products: dict[str, dict[str, Any]],
             + 1.5 * math.log1p(max(0.0, brands[brand]))
             + offer["discount_percent"] * 0.02
         )
+        if product_id == recent_product_id and recent_at is not None:
+            age_days = max(0.0, (current - recent_at).total_seconds() / 86400.0)
+            score += 110.0 * (0.5 ** (age_days / 2.0))
         candidates.append((score, product_id, product, offer))
     candidates.sort(key=lambda item: (-item[0], item[1]))
 
