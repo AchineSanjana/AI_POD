@@ -15,13 +15,29 @@ $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) {
     throw 'Docker Desktop is stopped. Start it, then run this script again.'
 }
+$portSetting = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^PADDLE_GATEWAY_PORT=' } | Select-Object -Last 1
+$configuredPort = if ($env:PADDLE_GATEWAY_PORT) { $env:PADDLE_GATEWAY_PORT } elseif ($portSetting) { ($portSetting -split '=', 2)[1].Trim() } else { '8080' }
+if (-not $configuredPort) { $configuredPort = '8080' }
+if ($configuredPort -notmatch '^\d{1,5}$' -or [int]$configuredPort -lt 1 -or [int]$configuredPort -gt 65535) {
+    throw 'PADDLE_GATEWAY_PORT must be a valid TCP port.'
+}
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$configuredPort)
+try {
+    $listener.Start()
+    $gatewayPort = [int]$configuredPort
+} catch {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $gatewayPort = $listener.LocalEndpoint.Port
+    Write-Host "Port $configuredPort is unavailable; using $gatewayPort for this local run."
+} finally {
+    $listener.Stop()
+}
+$env:PADDLE_GATEWAY_PORT = [string]$gatewayPort
 Push-Location $repo
 try {
     docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml up -d --build db billing engine gateway
     if ($LASTEXITCODE -ne 0) { throw 'The Paddle sandbox stack could not start. Check docker compose logs.' }
-    $portSetting = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^PADDLE_GATEWAY_PORT=' } | Select-Object -Last 1
-    $gatewayPort = if ($portSetting) { ($portSetting -split '=', 2)[1].Trim() } else { '8080' }
-    if (-not $gatewayPort) { $gatewayPort = '8080' }
     Write-Host "Sandbox billing, engine, and React app are running at http://127.0.0.1:$gatewayPort."
     Write-Host 'Open that address, sign in, then check Plans and billing.'
 } finally {
