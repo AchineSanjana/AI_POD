@@ -40,7 +40,7 @@ export default function PublicPlans() {
     return () => { active = false; };
   }, []);
 
-  return <section className="section" id="pricing">
+  return <section className="section" id="pricing" style={{ scrollMarginTop: 76 }}>
     <div className="container billing-page">
       <div className="billing-controls">
         <div><span className="billing-section-label">PLANS</span><h2>Choose your plan</h2>

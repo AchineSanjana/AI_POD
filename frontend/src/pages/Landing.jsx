@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import PublicPlans from '../components/PublicPlans';
 import {
@@ -65,8 +65,18 @@ function IndustryCard({ emoji, label, desc, color }) {
 }
 
 export default function Landing() {
+  const location = useLocation();
+
+  useEffect(() => {
+    if (location.hash !== '#pricing') return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById('pricing')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location.hash]);
+
   return (
-    <div style={{ overflow: 'hidden' }}>
+    <div style={{ overflowX: 'clip' }}>
       <Navbar />
 
       {/* ── Hero ─────────────────────────────────────────────── */}
