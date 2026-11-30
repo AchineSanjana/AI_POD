@@ -60,6 +60,7 @@ export default function Plans() {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [awaitingUpgrade, setAwaitingUpgrade] = useState('');
+  const [retry, setRetry] = useState(0);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -86,11 +87,14 @@ export default function Plans() {
     checkoutEventSink = handleEvent;
 
     async function load() {
+      setLoading(true);
+      setMessage('');
+      setPrices({});
+      setPaddle(null);
       try {
-        const [nextCatalog, nextStatus] = await Promise.all([
-          getBillingCatalog(),
-          refreshPlan(),
-        ]);
+        // Subscription status can be temporarily unavailable while billing starts.
+        // It must not prevent the catalog and Paddle prices from loading.
+        const nextCatalog = await getBillingCatalog();
         if (nextCatalog.environment !== 'sandbox' ||
             !nextCatalog.client_token?.startsWith('test_') ||
             !Array.isArray(nextCatalog.tiers) || nextCatalog.tiers.length !== 3) {
@@ -104,6 +108,7 @@ export default function Plans() {
         if (items.some((item) => !/^pri_[a-z0-9]{26}$/.test(item.priceId))) {
           throw new Error('A Paddle sandbox price is missing.');
         }
+        if (active) setCatalog(nextCatalog);
         const instance = await getPaddle(nextCatalog);
         const previewRequest = { items };
         if (nextCatalog.country_code) {
@@ -120,16 +125,13 @@ export default function Plans() {
           throw new Error('Paddle did not return every plan price.');
         }
         if (active) {
-          setCatalog(nextCatalog);
-          setSubscription(nextStatus);
-          if (nextStatus?.current_interval) setInterval(nextStatus.current_interval);
           setPrices(displayed);
           setPaddle(instance);
         }
       } catch (error) {
         if (active && import.meta.env.DEV && error?.status === 503) {
           setCatalog({ tiers: LOCAL_PREVIEW_TIERS, previewOnly: true });
-          setMessage('Local preview: start the billing service to show Paddle prices and test checkout.');
+          setMessage('Paddle sandbox pricing is offline. Start the billing service, then retry.');
         } else if (active) {
           setMessage(error.message || 'Could not load Paddle sandbox prices.');
         }
@@ -138,11 +140,16 @@ export default function Plans() {
       }
     }
     load();
+    refreshPlan().then((status) => {
+      if (!active) return;
+      setSubscription(status);
+      if (status?.current_interval) setInterval(status.current_interval);
+    }).catch(() => {});
     return () => {
       active = false;
       if (checkoutEventSink === handleEvent) checkoutEventSink = () => {};
     };
-  }, [refreshPlan]);
+  }, [refreshPlan, retry]);
 
   async function subscribe(tier) {
     const priceId = tier.priceId[interval];
@@ -251,6 +258,8 @@ export default function Plans() {
           </p>}
           {subscription?.plan_change_review_needed &&
             <p>A previous plan change needs billing review. Your current access remains available.</p>}
+          {hasPlan && subscription?.period_end &&
+            <p>{subscription.scheduled_change_action === 'cancel' ? 'Access ends' : subscription.status === 'trialing' ? 'First payment' : 'Next renewal'}: {new Date(subscription.period_end).toLocaleString()}</p>}
         </div>
         <div className="billing-current-actions">
           <button className="btn btn-secondary btn-sm" type="button" onClick={refreshStatus}>
@@ -277,7 +286,9 @@ export default function Plans() {
         </div>
       </div>
 
-      {message && <p className="billing-message" role="status">{message}</p>}
+      {message && <div className="billing-message" role="status">{message}
+        {!loading && !paddle && <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRetry((value) => value + 1)}>Retry prices</button>}
+      </div>}
       <div className="billing-grid">
         {loading ? <p className="billing-loading">Loading localized Paddle prices…</p> :
           catalog?.tiers.map((tier, tierIndex) => {
