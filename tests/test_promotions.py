@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.api.app import app
 from src.api import recommendations as recommendations_api
+from src.api import catalog as catalog_api
 from src.catalog.promotions import active_offer, normalize_offer_fields, rank_offers
 from src.catalog import offer_signals
 from src.catalog.service import add_product, list_products, update_product
@@ -144,6 +145,22 @@ def test_offers_route_uses_tenant_catalog_and_marks_fallback(monkeypatch):
     assert payload["reason"] == "unknown_customer"
     assert [item["product_id"] for item in payload["recommendations"]] == ["p1"]
     assert payload["recommendations"][0]["offer"]["offer_price"] == 75
+
+
+def test_public_catalog_lists_products_without_exposing_all_promotions(monkeypatch):
+    monkeypatch.setattr(catalog_api, "get_active_catalog", lambda tenant: {
+        "p1": {"product_id": "p1", "product_name": "Phone", "category": "Phones",
+               "price": 100, "offer_price": 75, "offer_label": "Private campaign"},
+        "p2": {"product_id": "p2", "product_name": "Book", "category": "Books", "price": 20},
+    })
+    client = TestClient(app)
+    response = client.get("/v1/catalog/public", headers={"X-API-Key": "pk-telco-xxxx"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 2
+    assert {item["product_id"] for item in payload["items"]} == {"p1", "p2"}
+    assert all("offer_price" not in item and "offer_label" not in item for item in payload["items"])
+    assert client.get("/v1/catalog/public").status_code in (401, 403)
 
 
 def test_offer_ctr_counts_only_clicks_from_served_offer_responses(monkeypatch):

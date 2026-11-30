@@ -649,6 +649,32 @@
       border-color: #cbd5e1;
     }
 
+    .plan-card.has-personalized-offer {
+      border-color: #86efac;
+    }
+
+    .offer-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #166534;
+      font-size: 0.72rem;
+      font-weight: 800;
+    }
+
+    .plan-price-original {
+      font-size: 0.78rem;
+      color: #64748b;
+      text-decoration: line-through;
+    }
+
+    .plan-price-val.offer-price {
+      color: #15803d;
+    }
+
     .plan-card-header {
       padding: 18px 20px 14px 20px;
       background: #f8fafc;
@@ -1409,18 +1435,15 @@
       </div>
     </section>
 
-    <!-- Offers use the same account key and subscriber as recommendations. -->
-    <section class="rec-section" id="offersSection">
+    <!-- Discounts are shown on the relevant cards in the product list. -->
+    <section class="rec-section" id="catalogSection">
       <div class="section-header">
         <div>
-          <div class="section-title-wrap">
-            <h2 class="section-title">Offers for Your Line</h2>
-            <span class="badge-ml" id="offersBadge">Live catalog offers</span>
-          </div>
-          <p class="section-subtitle" id="offersStatus">Current discounts ranked from this subscriber's saved history and recent activity.</p>
+          <h2 class="section-title">Browse Products &amp; Services</h2>
+          <p class="section-subtitle" id="offersStatus">Explore the catalog. Relevant deals appear on product cards for this subscriber.</p>
         </div>
       </div>
-      <div id="offersGrid"></div>
+      <div class="plans-grid" id="catalogGrid"></div>
     </section>
 
     <!-- Similar Services & Plan Comparison Section (AI_POD Similarity Insert) -->
@@ -1481,19 +1504,6 @@
       </div>
     </section>
 
-    <!-- Standard Telco Catalog / Digital Services -->
-    <section style="margin-top: 40px;">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">Explore All Digital Services &amp; Broadband</h2>
-          <p class="section-subtitle">Comprehensive voice, high-speed data, and digital lifestyle packages.</p>
-        </div>
-      </div>
-
-      <div class="plans-grid" id="catalogGrid">
-        <!-- Static Telco Products Catalog -->
-      </div>
-    </section>
   </main>
 
   <!-- Toast Notification Stack -->
@@ -1690,7 +1700,11 @@
       const container = document.getElementById('toastContainer');
       const toast = document.createElement('div');
       toast.className = 'toast';
-      toast.innerHTML = `<span>📶</span><span>${message}</span>`;
+      const icon = document.createElement('span');
+      icon.textContent = '📶';
+      const copy = document.createElement('span');
+      copy.textContent = message;
+      toast.append(icon, copy);
       container.appendChild(toast);
       setTimeout(() => {
         toast.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
@@ -1736,6 +1750,27 @@
     // Interaction Triggers
     let currentRecommendationRecId = null;
     let offerRefreshTimer = null;
+    let currentRecommendations = [];
+    let catalogProducts = [];
+    let selectedOffers = new Map();
+    let currentOfferRecId = null;
+    let catalogRequestVersion = 0;
+    let recommendationRequestVersion = 0;
+    let offerRequestVersion = 0;
+    const PRODUCT_CATEGORY_ICONS = {
+      Audio: '🎧', Networking: '📡', Bags: '🎒', Kitchen: '☕',
+      Wearables: '⌚', Home: '💡', Accessories: '🔋', Books: '📚'
+    };
+
+    function formatCatalogPrice(value) {
+      if (value === null || value === undefined || value === '') return '';
+      const amount = Number(value);
+      return Number.isFinite(amount) ? `LKR ${new Intl.NumberFormat('en-LK').format(amount)}` : '';
+    }
+
+    function offerForProduct(productId) {
+      return selectedOffers.get(String(productId)) || null;
+    }
 
     function refreshOffersAfterInteraction(customerId) {
       clearTimeout(offerRefreshTimer);
@@ -1748,20 +1783,32 @@
 
     function trackServiceView(productId, productName, source = 'organic', recId = null) {
       const customerId = document.getElementById('subscriberSelect').value;
+      if (offerForProduct(productId)) {
+        source = 'offer';
+        recId = currentOfferRecId;
+      }
       if (typeof window.AIPod !== 'undefined') {
         window.AIPod.track('click', productId, {
           source, rec_id: recId, customerId,
           keepalive: true
         }).then((result) => {
-          if (result && result.status === 'accepted') refreshOffersAfterInteraction(customerId);
+          if (result && result.status === 'accepted') {
+            logActivityStream(customerId, 'click', productId, source);
+            refreshOffersAfterInteraction(customerId);
+          } else {
+            showToast('Could not record this product click. Check the public key.');
+          }
         });
-        logActivityStream(customerId, 'click', productId, source);
       }
       showToast(`Opened service: ${productName}`);
     }
 
     function activateServicePlan(event, productId, productName, source = 'organic', recId = null) {
       if (event) event.stopPropagation();
+      if (offerForProduct(productId)) {
+        source = 'offer';
+        recId = currentOfferRecId;
+      }
       activeServicesCount++;
       document.getElementById('cartCount').textContent = activeServicesCount;
 
@@ -1771,122 +1818,118 @@
           quantity: 1, source, rec_id: recId,
           customerId
         }).then((result) => {
-          if (result && result.status === 'accepted') refreshOffersAfterInteraction(customerId);
+          if (result && result.status === 'accepted') {
+            logActivityStream(customerId, 'add_to_cart', productId, source);
+            refreshOffersAfterInteraction(customerId);
+          } else {
+            showToast('Could not record this selection. Check the public key.');
+          }
         });
-        logActivityStream(customerId, 'add_to_cart', productId, source);
       }
-      showToast(`Added "${productName}" to your plan selection.`);
+      showToast(`Added "${productName}" to your selection.`);
     }
 
-    // Render Recommendations
-    function renderRecommendations(items) {
-      const grid = document.getElementById('recommendationsGrid');
-      if (!items || items.length === 0) {
-        grid.innerHTML = `
-          <div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: var(--text-muted); background:#ffffff; border-radius:12px; border:1px solid var(--border);">
-            No personalized recommendations returned for this account.
+    function renderProductCard(item, index, recommendation = false) {
+      const pid = String(item.product_id || item.item_id || item.id || '');
+      const meta = TELCO_PRODUCT_METADATA[pid] || {};
+      const name = item.product_name || meta.name || pid;
+      const category = item.category || meta.category || 'Products';
+      const description = item.description || meta.desc || 'Explore this product in the demo catalog.';
+      const icon = meta.icon || PRODUCT_CATEGORY_ICONS[category] || '🛍️';
+      const offer = offerForProduct(pid);
+      const regular = item.price ?? offer?.offer?.regular_price;
+      const regularText = formatCatalogPrice(regular) || meta.price || '';
+      const offerText = offer ? formatCatalogPrice(offer.offer.offer_price) : '';
+      const rank = item.rank || index + 1;
+      const features = Array.isArray(meta.features) ? meta.features : [];
+      const categoryClass = category === 'Core' ? 'plan-category-core' : 'plan-category-addon';
+      const savings = offer?.offer?.discount_percent;
+      return `
+        <article class="plan-card ${offer ? 'has-personalized-offer' : ''}" data-product-id="${escapeHtml(pid)}" data-product-name="${escapeHtml(name)}">
+          <div class="plan-card-header">
+            <span class="plan-category-badge ${categoryClass}">${escapeHtml(category)}</span>
+            ${offer ? `<span class="offer-pill">${escapeHtml(savings)}% off</span>` :
+              recommendation ? `<span class="plan-rank-tag">Top Pick #${rank}</span>` : ''}
           </div>
-        `;
-        return;
-      }
-
-      grid.innerHTML = items.map((item, index) => {
-        const pid = String(item.product_id || item.item_id || item.id || `P${index + 1}`);
-        const rawMeta = TELCO_PRODUCT_METADATA[pid] || {
-          name: item.product_name || pid,
-          category: item.category || 'Add-on',
-          icon: '⚡',
-          desc: 'High-speed digital telecommunication service add-on.',
-          price: '$9.99/mo',
-          features: ['Instant Activation', 'High Reliability', 'Direct Billing']
-        };
-        const meta = {
-          name: escapeHtml(rawMeta.name),
-          category: escapeHtml(rawMeta.category),
-          icon: rawMeta.icon || '⚡',
-          desc: escapeHtml(rawMeta.desc),
-          price: escapeHtml(rawMeta.price),
-          features: Array.isArray(rawMeta.features) ? rawMeta.features.map(f => escapeHtml(f)) : ['Instant Activation']
-        };
-        const rank = item.rank || (index + 1);
-        const catClass = rawMeta.category === 'Core' ? 'plan-category-core' : 'plan-category-addon';
-
-        return `
-          <article class="plan-card" onclick="trackServiceView('${pid}', '${meta.name}', 'recommendation', '${currentRecommendationRecId || ''}')">
-            <div class="plan-card-header">
-              <span class="plan-category-badge ${catClass}">${meta.category}</span>
-              <span class="plan-rank-tag">Top Pick #${rank}</span>
-            </div>
-            <div class="plan-card-body">
-              <div class="plan-icon-wrap">${meta.icon}</div>
-              <h3 class="plan-title">${meta.name}</h3>
-              <p class="plan-desc">${meta.desc}</p>
-              <ul class="plan-features-list">
-                ${meta.features.map(f => `<li class="plan-feature-item">${f}</li>`).join('')}
-              </ul>
-              <div class="plan-footer">
-                <div class="plan-price-wrap">
-                  <div class="plan-price-val">${meta.price}</div>
-                  <div class="plan-price-note">*billed monthly</div>
-                </div>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <button class="btn-view-similar" onclick="selectPlanForSimilarity(event, '${pid}', '${meta.name}')" title="Compare similar alternative plans">
-                    🔍 Similar
-                  </button>
-                  <button class="btn-activate" onclick="activateServicePlan(event, '${pid}', '${meta.name}', 'recommendation', '${currentRecommendationRecId || ''}')">
-                    + Add to Plan
-                  </button>
-                </div>
+          <div class="plan-card-body">
+            <div class="plan-icon-wrap">${escapeHtml(icon)}</div>
+            <h3 class="plan-title">${escapeHtml(name)}</h3>
+            <p class="plan-desc">${escapeHtml(description)}</p>
+            ${features.length ? `<ul class="plan-features-list">${features.map(feature => `<li class="plan-feature-item">${escapeHtml(feature)}</li>`).join('')}</ul>` : ''}
+            <div class="plan-footer">
+              <div class="plan-price-wrap">
+                <div class="plan-price-val ${offer ? 'offer-price' : ''}">${escapeHtml(offerText || regularText)}</div>
+                ${offer ? `<div class="plan-price-original">${escapeHtml(regularText)}</div>` : ''}
+                <div class="plan-price-note">Demo catalog price</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                ${meta.name ? '<button class="btn-view-similar" data-action="similar" type="button">Similar</button>' : ''}
+                <button class="btn-activate" data-action="add" type="button">+ Add</button>
               </div>
             </div>
-          </article>
-        `;
-      }).join('');
+          </div>
+        </article>`;
     }
 
-    // Render Full Catalog
+    function renderRecommendations(items = currentRecommendations) {
+      const grid = document.getElementById('recommendationsGrid');
+      grid.innerHTML = items && items.length
+        ? items.map((item, index) => renderProductCard(item, index, true)).join('')
+        : '<div class="plan-card" style="padding:24px">No personalized recommendations returned for this account.</div>';
+    }
+
     function renderStaticCatalog() {
       const grid = document.getElementById('catalogGrid');
-      const allPids = Object.keys(TELCO_PRODUCT_METADATA);
+      const products = catalogProducts.length ? catalogProducts : Object.entries(TELCO_PRODUCT_METADATA).map(([product_id, meta]) => ({
+        product_id, product_name: meta.name, category: meta.category, description: meta.desc
+      }));
+      const ranked = [...products].sort((left, right) => {
+        const leftRank = offerForProduct(left.product_id)?.rank ?? 999;
+        const rightRank = offerForProduct(right.product_id)?.rank ?? 999;
+        return leftRank - rightRank;
+      });
+      grid.innerHTML = ranked.map((item, index) => renderProductCard(item, index)).join('');
+    }
 
-      grid.innerHTML = allPids.map(pid => {
-        const meta = TELCO_PRODUCT_METADATA[pid];
-        const catClass = meta.category === 'Core' ? 'plan-category-core' : 'plan-category-addon';
+    function handleProductGridClick(event, source) {
+      const card = event.target.closest('[data-product-id]');
+      if (!card) return;
+      const productId = card.dataset.productId;
+      const productName = card.dataset.productName;
+      const action = event.target.closest('[data-action]')?.dataset.action;
+      const recId = source === 'recommendation' ? currentRecommendationRecId : null;
+      if (action === 'add') {
+        activateServicePlan(event, productId, productName, source, recId);
+      } else if (action === 'similar') {
+        selectPlanForSimilarity(event, productId, productName);
+      } else {
+        trackServiceView(productId, productName, source, recId);
+      }
+    }
 
-        return `
-          <article class="plan-card" onclick="trackServiceView('${pid}', '${meta.name}')">
-            <div class="plan-card-header">
-              <span class="plan-category-badge ${catClass}">${meta.category}</span>
-            </div>
-            <div class="plan-card-body">
-              <div class="plan-icon-wrap">${meta.icon}</div>
-              <h3 class="plan-title">${meta.name}</h3>
-              <p class="plan-desc">${meta.desc}</p>
-              <ul class="plan-features-list">
-                ${meta.features.map(f => `<li class="plan-feature-item">${f}</li>`).join('')}
-              </ul>
-              <div class="plan-footer">
-                <div class="plan-price-wrap">
-                  <div class="plan-price-val">${meta.price}</div>
-                  <div class="plan-price-note">*billed monthly</div>
-                </div>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <button class="btn-view-similar" onclick="selectPlanForSimilarity(event, '${pid}', '${meta.name}')" title="Compare similar alternative plans">
-                    🔍 Similar
-                  </button>
-                  <button class="btn-activate" onclick="activateServicePlan(event, '${pid}', '${meta.name}')">
-                    + Add to Plan
-                  </button>
-                </div>
-              </div>
-            </div>
-          </article>
-        `;
-      }).join('');
+    async function loadPublicCatalog() {
+      const status = document.getElementById('offersStatus');
+      const version = ++catalogRequestVersion;
+      try {
+        const response = await fetch(`${CONFIG.baseUrl}/v1/catalog/public?page_size=100`, {
+          headers: { 'X-API-Key': CONFIG.publicKey }
+        });
+        if (!response.ok) throw new Error(`Catalog request failed (${response.status})`);
+        const data = await response.json();
+        if (version !== catalogRequestVersion) return;
+        catalogProducts = Array.isArray(data.items) ? data.items : [];
+        renderStaticCatalog();
+      } catch (error) {
+        if (version !== catalogRequestVersion) return;
+        catalogProducts = [];
+        renderStaticCatalog();
+        status.textContent = 'Could not load the company catalog. Check the public key in Settings.';
+      }
     }
 
     // Recommendations Fetcher
     async function loadSubscriberRecommendations(customerId) {
+      const version = ++recommendationRequestVersion;
       const grid = document.getElementById('recommendationsGrid');
       const engineDot = document.getElementById('engineStatusDot');
       const engineText = document.getElementById('engineStatusText');
@@ -1914,6 +1957,7 @@
         window.AIPod.identify(customerId);
 
         const recommendations = await window.AIPod.getRecommendations(customerId, { topN: TOP_N });
+        if (version !== recommendationRequestVersion || document.getElementById('subscriberSelect').value !== customerId) return;
         currentRecommendationRecId = recommendations.rec_id || null;
         const count = Array.isArray(recommendations) ? recommendations.length : 0;
         const isFallback = Boolean(recommendations && recommendations.fallback);
@@ -1930,8 +1974,10 @@
           engineText.innerHTML = `Active: Customer ${customerId} &bull; ${count} items &bull; <strong style="color:var(--telco-green)">Personalized ML</strong>`;
         }
 
+        currentRecommendations = recommendations;
         renderRecommendations(recommendations);
       } catch (err) {
+        if (version !== recommendationRequestVersion) return;
         console.error('Failed to load recommendations:', err);
         grid.innerHTML = `
           <div style="grid-column: 1 / -1; text-align: center; padding: 40px; background:#fff; border-radius:12px; border:1px solid var(--border);">
@@ -1944,63 +1990,33 @@
     }
 
     async function loadSubscriberOffers(customerId) {
-      const grid = document.getElementById('offersGrid');
       const status = document.getElementById('offersStatus');
-      const badge = document.getElementById('offersBadge');
-      if (!grid || !window.AIPod) return;
+      const version = ++offerRequestVersion;
+      if (!window.AIPod) return;
+      selectedOffers = new Map();
+      currentOfferRecId = null;
+      renderRecommendations();
+      renderStaticCatalog();
       if (CONFIG.publicKey === 'pk-telco-xxxx') {
-        grid.textContent = 'Open Settings and enter your company public key to see its offers.';
-        status.textContent = 'Your company offers appear after you connect the public API key.';
+        status.textContent = 'Open Settings and enter your company public key to see relevant deals on products.';
         return;
       }
-      grid.textContent = 'Loading current offers...';
+      status.textContent = 'Finding relevant deals for this subscriber...';
       try {
         window.AIPod.init({ baseUrl: CONFIG.baseUrl, apiKey: CONFIG.publicKey, currency: 'LKR', locale: 'en-LK' });
         window.AIPod.identify(customerId);
-        const offers = await window.AIPod.getOffers(customerId, { topN: 8 });
-        if (document.getElementById('subscriberSelect').value !== customerId) return;
-        window.AIPod.renderWidget('offersGrid', offers, {
-          title: 'Current offers',
-          emptyMessage: 'No active offers for this account. Add promotions in the AI POD Catalog.',
-          trackClicks: false,
-          onProductClick: async (product) => {
-            const result = await window.AIPod.track('click', product.product_id, {
-              source: 'offer', rec_id: offers.rec_id, customerId, keepalive: true
-            });
-            if (result && result.status === 'accepted') {
-              showToast(`Opened offer: ${product.product_name || product.product_id}`);
-              logActivityStream(customerId, 'click', product.product_id, 'offer');
-              refreshOffersAfterInteraction(customerId);
-            } else {
-              showToast('Could not record this offer click. Check the API connection.');
-            }
-          }
-        });
-        grid.querySelectorAll('.aipod-product-card').forEach((card, index) => {
-          const offer = offers[index];
-          if (!offer) return;
-          if (index === 0) {
-            const topBadge = document.createElement('strong');
-            topBadge.className = 'aipod-offer-badge';
-            topBadge.textContent = offers.fallback ? 'Popular offer' : 'Best match for this subscriber';
-            card.prepend(topBadge);
-          }
-          const addButton = document.createElement('button');
-          addButton.type = 'button';
-          addButton.className = 'btn-activate';
-          addButton.textContent = '+ Add to Plan';
-          addButton.addEventListener('click', (event) => {
-            activateServicePlan(event, offer.product_id, offer.product_name || offer.product_id, 'offer', offers.rec_id);
-          });
-          card.appendChild(addButton);
-        });
-        badge.textContent = offers.fallback ? 'Popular offers' : 'Personalized offers';
+        const offers = await window.AIPod.getOffers(customerId, { topN: 3 });
+        if (version !== offerRequestVersion || document.getElementById('subscriberSelect').value !== customerId) return;
+        currentOfferRecId = offers.rec_id;
+        selectedOffers = new Map(offers.map(offer => [String(offer.product_id), offer]));
+        renderRecommendations();
+        renderStaticCatalog();
         status.textContent = offers.length
-          ? `${offers.length} current offer${offers.length === 1 ? '' : 's'} for this subscriber. Click a card to record a real offer interaction.`
-          : 'No active offers are available for this company catalog.';
+          ? `${offers.length} ${offers.fallback ? 'popular' : 'relevant'} deal${offers.length === 1 ? '' : 's'} highlighted on product cards. Product clicks update this selection.`
+          : 'Browse the catalog. No active deals match this subscriber right now.';
       } catch (error) {
-        grid.textContent = 'Could not load offers. Check the public key and API connection.';
-        status.textContent = error.message || 'Offer request failed.';
+        if (version !== offerRequestVersion) return;
+        status.textContent = 'Could not load personalized deals. Check the public key and API connection.';
       }
     }
 
@@ -2309,6 +2325,14 @@
 
         CONFIG.baseUrl = newBase;
         CONFIG.publicKey = newKey;
+        catalogRequestVersion++;
+        recommendationRequestVersion++;
+        offerRequestVersion++;
+        catalogProducts = [];
+        currentRecommendations = [];
+        selectedOffers = new Map();
+        currentOfferRecId = null;
+        renderStaticCatalog();
 
         // Persist in isolated localStorage
         try {
@@ -2334,6 +2358,7 @@
           configDrawer.classList.remove('open');
           updateConnectionBannerState();
           showToast('Public key saved successfully!');
+          loadPublicCatalog();
           loadSubscriberRecommendations(subscriberSelect.value);
           loadSubscriberOffers(subscriberSelect.value);
           loadSimilarServices(currentSelectedPlanId);
@@ -2360,9 +2385,12 @@
       });
 
       // Initial Renders
+      document.getElementById('recommendationsGrid').addEventListener('click', event => handleProductGridClick(event, 'recommendation'));
+      document.getElementById('catalogGrid').addEventListener('click', event => handleProductGridClick(event, 'organic'));
       renderStaticCatalog();
       renderSimilarPlanTabs();
       loadSdkDynamically(CONFIG.baseUrl, CONFIG.publicKey, () => {
+        loadPublicCatalog();
         loadSubscriberRecommendations(subscriberSelect.value);
         loadSubscriberOffers(subscriberSelect.value);
         loadSimilarServices(currentSelectedPlanId);

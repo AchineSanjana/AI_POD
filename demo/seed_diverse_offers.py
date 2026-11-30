@@ -24,6 +24,17 @@ DEMO_OFFERS = [
     ("demo-book", "Travel guide book", "Books", 1800, 1390),
 ]
 
+DEMO_DESCRIPTIONS = {
+    "demo-headphones": "Comfortable wireless listening for calls, music, and travel.",
+    "demo-router": "Reliable Wi-Fi coverage for devices around the home.",
+    "demo-backpack": "A lightweight everyday bag for work and travel essentials.",
+    "demo-coffee-maker": "A compact brewer for quick coffee at home or work.",
+    "demo-fitness-band": "Keep track of daily activity while on the move.",
+    "demo-smart-lamp": "Adjustable desk lighting for study and work.",
+    "demo-power-bank": "Extra phone power when you are away from a charger.",
+    "demo-book": "Practical ideas for planning your next trip.",
+}
+
 TELCO_ADDON_OFFERS = ("OnlineBackup", "OnlineSecurity", "DeviceProtection", "StreamingTV")
 
 
@@ -34,15 +45,19 @@ def main() -> None:
     catalog, _ = list_products(tenant_id, page_size=100)
     existing = {str(item["product_id"]): item for item in catalog["items"]}
     added = 0
+    descriptions_updated = 0
     for product_id, name, category, price, offer_price in DEMO_OFFERS:
         if product_id in existing:
+            if existing[product_id].get("description") == "Sample storefront product for testing personalized offers.":
+                update_product(tenant_id, product_id, {"description": DEMO_DESCRIPTIONS[product_id]}, who="demo-offer-seed")
+                descriptions_updated += 1
             continue
         add_product(tenant_id, {
             "product_id": product_id, "product_name": name, "category": category,
             "price": price, "offer_price": offer_price,
             "offer_label": "Demo special offer", "offer_start_at": "2026-01-01T00:00:00Z",
             "offer_end_at": "2030-01-01T00:00:00Z", "product_url": "/telco",
-            "description": "Sample storefront product for testing personalized offers.",
+            "description": DEMO_DESCRIPTIONS[product_id],
         }, who="demo-offer-seed")
         added += 1
     updated = 0
@@ -60,7 +75,7 @@ def main() -> None:
             "offer_end_at": "2030-01-01T00:00:00Z",
         }, who="demo-offer-seed")
         updated += 1
-    print(f"Added {added} demo products and {updated} telco offers to {tenant_id}.")
+    print(f"Added {added} demo products and {updated} telco offers to {tenant_id}; refreshed {descriptions_updated} sample descriptions.")
 
 
 if __name__ == "__main__":

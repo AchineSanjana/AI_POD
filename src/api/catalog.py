@@ -34,7 +34,7 @@ from fastapi import (
     status,
 )
 
-from src.api.auth import get_tenant_for_admin_action
+from src.api.auth import get_public_key_tenant, get_tenant_for_admin_action
 from src.api.rate_limiter import check_rate_limit
 from src.api.schemas import (
     BulkCatalogActionRequest,
@@ -49,6 +49,7 @@ from src.api.schemas import (
     UploadPreviewResponse,
 )
 from src.catalog.audit import get_catalog_history
+from src.catalog.active_set import get_active_catalog
 from src.storage import get_storage_backend
 from src.catalog.service import (
     ConcurrentModificationError,
@@ -79,6 +80,34 @@ router = APIRouter(
         Depends(check_rate_limit(scope="catalog", tenant_dep=get_tenant_for_admin_action))
     ],
 )
+
+public_router = APIRouter(
+    prefix="/catalog",
+    tags=["catalog"],
+    dependencies=[Depends(check_rate_limit(scope="catalog", tenant_dep=get_public_key_tenant))],
+)
+
+
+@public_router.get("/public", summary="Browse active storefront products")
+def get_public_products(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(48, ge=1, le=100),
+    tenant_id: str = Depends(get_public_key_tenant),
+) -> dict[str, Any]:
+    """Return only storefront fields; promotion eligibility comes from /recommendations/offers."""
+    active = get_active_catalog(tenant_id) or {}
+    products = sorted(active.values(), key=lambda item: (
+        str(item.get("product_name") or "").casefold(), str(item.get("product_id") or "")
+    ))
+    start = (page - 1) * page_size
+    items = [
+        {field: product.get(field) for field in (
+            "product_id", "product_name", "category", "description", "brand",
+            "price", "image_url", "product_url",
+        )}
+        for product in products[start:start + page_size]
+    ]
+    return {"items": items, "total": len(products), "page": page, "page_size": page_size}
 
 
 def _resolve_actor(

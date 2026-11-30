@@ -2,7 +2,7 @@
 
 Reads tenant authentication records from configuration/SSM and resolves incoming
 API keys to their respective tenant IDs. Supports 'private' and 'public' key types,
-restricting public keys server-side strictly to POST /v1/track and GET /v1/recommendations.
+restricting public keys server-side to tracking, recommendations, and public products.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ PUBLIC_KEY_ALLOWED_ACTIONS: set[tuple[str, str]] = {
     ("POST", "/track"),
     ("GET", "/v1/recommendations"),
     ("GET", "/recommendations"),
+    ("GET", "/v1/catalog/public"),
 }
 
 # Path prefixes also permitted for public API keys (covers /{customer_id} and /similar/{product_id} variants)
@@ -53,8 +54,7 @@ def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
     """Check whether an HTTP request (method + path) is permitted for a given key type.
 
     - Private keys: Permitted everywhere across the entire API.
-    - Public keys: Permitted strictly for POST /v1/track and GET /v1/recommendations
-      (including the /{customer_id} path variant used by the JS SDK).
+    - Public keys: Permitted for tracking, recommendations, and the public product list.
     """
     clean_type = str(key_type).strip().lower()
     if clean_type == "private":
