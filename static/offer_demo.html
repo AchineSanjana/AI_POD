@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI POD | Offer demo</title>
+  <script src="/sdk.js" defer></script>
+  <style>
+    :root { font: 16px system-ui, sans-serif; color: #182338; background: #f4f7fb; }
+    body { margin: 0; }
+    main { max-width: 960px; margin: 0 auto; padding: 36px 20px 72px; }
+    h1 { margin-bottom: 8px; }
+    p { line-height: 1.5; color: #516078; }
+    form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 20px; background: white; border: 1px solid #dce4ef; border-radius: 14px; }
+    label { display: grid; gap: 6px; flex: 1 1 240px; font-weight: 600; }
+    input { padding: 11px 12px; border: 1px solid #bfcbdc; border-radius: 8px; font: inherit; }
+    button { padding: 12px 18px; border: 0; border-radius: 8px; background: #2452a3; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #status { min-height: 24px; margin: 18px 0; }
+    #offer-results { min-height: 120px; }
+    a { color: #2452a3; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Personalized offers demo</h1>
+    <p>Enter your account's <strong>public pk- key</strong> and a customer ID. The private sk- key belongs on the server and must never be entered here.</p>
+    <form id="offer-form">
+      <label>Public API key <input id="public-key" type="text" placeholder="pk-..." autocomplete="off" required></label>
+      <label>Customer ID <input id="customer-id" type="text" value="demo-visitor-001" required></label>
+      <button id="load-button" type="submit">Show offers</button>
+    </form>
+    <p id="status" role="status"></p>
+    <div id="offer-results"></div>
+    <p>Click an offer card, wait a few seconds, then refresh <a href="http://127.0.0.1:5173/dashboard/analytics">Analytics</a> to see its request and click counts. <a href="/telco">Open the telco storefront</a>.</p>
+  </main>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const form = document.getElementById('offer-form');
+      const status = document.getElementById('status');
+      const button = document.getElementById('load-button');
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const key = document.getElementById('public-key').value.trim();
+        const customerId = document.getElementById('customer-id').value.trim();
+        if (!key.startsWith('pk-') || !customerId) {
+          status.textContent = 'Enter a public pk- key and customer ID.';
+          return;
+        }
+        button.disabled = true;
+        status.textContent = 'Loading current offers…';
+        try {
+          AIPod.init({ baseUrl: location.origin, apiKey: key, currency: 'LKR', locale: 'en-LK' });
+          AIPod.identify(customerId);
+          const offers = await AIPod.getOffers(customerId, { topN: 4 });
+          AIPod.renderWidget('offer-results', offers, {
+            title: 'Offers for you',
+            emptyMessage: 'No active offers for this account. Check the key and catalog.',
+            onProductClick: (product) => {
+              status.textContent = `Click tracked for ${product.product_name || product.product_id}. Refresh Analytics after a few seconds.`;
+            },
+          });
+          if (offers.length) {
+            status.textContent = `${offers.length} offer${offers.length === 1 ? '' : 's'} shown. ${offers.fallback ? 'Using popularity fallback until this tenant has a trained model.' : 'Using the trained customer model.'}`;
+          } else {
+            status.textContent = 'No offers returned. Check that the key belongs to an account with active catalog offers.';
+          }
+        } catch (error) {
+          status.textContent = error.message || 'Could not load offers.';
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+  </script>
+</body>
+</html>
