@@ -10,6 +10,7 @@ import HowItWorks   from './pages/HowItWorks';
 import SignUp       from './pages/SignUp';
 import SignIn     from './pages/SignIn';
 import VerifyEmail from './pages/VerifyEmail';
+import CheckoutWelcome from './pages/CheckoutWelcome';
 
 import OnboardingLayout from './pages/onboarding/OnboardingLayout';
 import UploadStep       from './pages/onboarding/UploadStep';
@@ -25,6 +26,7 @@ import ApiKeys         from './pages/dashboard/ApiKeys';
 import ModelStatus     from './pages/dashboard/ModelStatus';
 import Analytics       from './pages/dashboard/Analytics';
 import Settings        from './pages/dashboard/Settings';
+import Plans           from './pages/dashboard/Plans';
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth();
@@ -53,6 +55,7 @@ function AppRoutes() {
       <Route path="/signup"      element={<SignUp     />} />
       <Route path="/signin"      element={<SignIn     />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
+      <Route path="/welcome"     element={<PrivateRoute><CheckoutWelcome /></PrivateRoute>} />
       <Route path="/ui"          element={<UiRedirect />} />
       <Route path="/demo"        element={<UiRedirect />} />
 
@@ -74,6 +77,7 @@ function AppRoutes() {
         <Route path="model"       element={<ModelStatus />} />
         <Route path="analytics"   element={<Analytics   />} />
         <Route path="settings"    element={<Settings    />} />
+        <Route path="plans"       element={<Plans       />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

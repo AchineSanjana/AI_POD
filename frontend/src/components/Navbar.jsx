@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Zap, Menu, X } from 'lucide-react';
+import AccountPlanIdentity from './AccountPlanIdentity';
 
 export default function Navbar() {
   const { user, logout }  = useAuth();
-  const location          = useLocation();
   const navigate          = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen]   = useState(false);
@@ -54,13 +54,14 @@ export default function Navbar() {
               <Link to="/features"     className="btn btn-ghost">Features</Link>
               <Link to="/how-it-works" className="btn btn-ghost">How it works</Link>
               <Link to="/dashboard" className="btn btn-ghost">Dashboard</Link>
-              <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{user.company_name}</span>
+              <AccountPlanIdentity className="nav-account-plan" />
               <button onClick={handleLogout} className="btn btn-secondary btn-sm">Sign Out</button>
             </>
           )}
         </div>
 
         {/* Mobile toggle */}
+        {user && <div className="mobile-nav-account-plan"><AccountPlanIdentity /></div>}
         <button onClick={() => setOpen(o => !o)} style={{ display: 'none', color: 'var(--text-primary)', padding: 8 }} className="mobile-menu-btn">
           {open ? <X size={22}/> : <Menu size={22}/>}
         </button>
@@ -79,6 +80,7 @@ export default function Navbar() {
             </>
           ) : (
             <>
+              <AccountPlanIdentity />
               <Link to="/" onClick={() => setOpen(false)} className="btn btn-ghost w-full">Home</Link>
               <Link to="/features" onClick={() => setOpen(false)} className="btn btn-ghost w-full">Features</Link>
               <Link to="/how-it-works" onClick={() => setOpen(false)} className="btn btn-ghost w-full">How It Works</Link>
@@ -93,6 +95,7 @@ export default function Navbar() {
         @media (max-width: 640px) {
           .desktop-nav { display: none !important; }
           .mobile-menu-btn { display: block !important; }
+          .mobile-nav-account-plan { display: block !important; margin-left: auto; margin-right: 8px; max-width: 48%; }
         }
       `}</style>
     </nav>

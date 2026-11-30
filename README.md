@@ -1,5 +1,10 @@
 # AI_POD: Multi-Tenant Recommendation Engine
 
+For the reviewed monetization strategy and current implementation status, see
+[docs/monetization_plan.md](docs/monetization_plan.md). Shadow usage telemetry is
+opt-in through `BILLING_USAGE_QUEUE_URL`; the separate worker is documented in
+[billing_service/README.md](billing_service/README.md).
+
 A generalized, domain-agnostic, multi-tenant recommendation platform that ingests customer activity across disparate industry domains (e.g. Telecommunications, Entertainment, E-Commerce), normalizes them into domain-neutral schema contracts, trains multiple candidate algorithms, autonomously selects the top-performing model, and serves personalized recommendations via a multi-tenant API.
 
 ---
@@ -128,11 +133,30 @@ python scripts/generate_evaluation_results.py --tenant_id movielens_demo
 
 ## Multi-Tenant API Serving
 
+The React frontend in `frontend/` uses the existing company signup and login
+API. Set a unique `JWT_SECRET_KEY` of at least 32 bytes in production. The
+Paddle sandbox feature adds authenticated `/v1/billing/*` routes and a
+**Plans & Billing** screen at `/dashboard/plans`; it does not replace the
+existing account flow. See `docs/telco_monetization_feature.md` for the
+isolated sandbox stack and checkout instructions.
+
+In the isolated Paddle stack, signup creates no API keys. Completing a selected
+plan's checkout starts its Paddle trial; a verified webhook unlocks a one-time
+key claim on the API Keys page. Customers can cancel the trial from Paddle's
+hosted portal before its first billing date.
+
 Start the FastAPI serving service:
 
 ```bash
 uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
 ```
+
+Open the React application at the API origin after building the frontend, or
+run Vite from `frontend/` during development. The billing service verifies
+Paddle webhooks and mirrors subscription state. A checkout browser redirect
+does not grant package access. Optional `BILLING_ACCESS_ENFORCEMENT=true`
+returns recommendation fallback for tenants without an active or trialing
+package; leave it disabled until all existing tenants have a billing policy.
 
 ### Recommendation Request (X-API-Key Authentication)
 API keys in `config/config.yaml` route requests automatically to their tenant's trained model with complete catalog isolation:

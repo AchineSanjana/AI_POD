@@ -29,6 +29,7 @@ from src.api.schemas import (
 from src.catalog.active_set import get_active_catalog
 from src.catalog.offer_signals import customer_offer_signals
 from src.catalog.promotions import active_offer, rank_offers
+from src.monetization.access import personalization_allowed
 from src.similarity import find_similar_products
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
@@ -361,6 +362,9 @@ def _recommend_for_customer(
         storage = get_storage_backend(config)
 
     active_set = get_active_catalog(tenant_id, storage=storage)
+
+    if not personalization_allowed(tenant_id):
+        return _get_fallback_recommendations(tenant_id, top_n, storage=storage, active_set=active_set), True, "package_inactive"
 
     # Fallback path for untrained tenants: do not error, return most-frequently-interacted-with products
     if not is_tenant_trained(tenant_id, storage=storage):

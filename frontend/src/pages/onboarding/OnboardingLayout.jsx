@@ -2,6 +2,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { Zap, Check } from 'lucide-react';
 import UnverifiedBanner from '../../components/UnverifiedBanner';
+import AccountPlanIdentity from '../../components/AccountPlanIdentity';
 
 const STEPS = [
   { path: '/onboarding/upload',   label: 'Upload',   num: 1 },
@@ -57,8 +58,9 @@ export default function OnboardingLayout() {
           })}
         </div>
 
-        <div style={{ fontSize:13, color:'var(--text-muted)', flexShrink:0 }}>
-          Step {current + 1} of {STEPS.length}
+        <div style={{ display:'flex', alignItems:'center', gap:16, flexShrink:0 }}>
+          <span style={{ fontSize:13, color:'var(--text-muted)' }}>Step {current + 1} of {STEPS.length}</span>
+          <AccountPlanIdentity className="onboarding-account-plan" />
         </div>
       </header>
 

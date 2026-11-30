@@ -484,14 +484,15 @@ def test_issue_keys_script_and_endpoint(client: TestClient):
     # 2. Via POST /v1/onboard/issue-keys endpoint
     ep_resp = client.post(
         "/v1/onboard/issue-keys",
-        json={"tenant_id": "endpoint_tenant"},
+        json={"tenant_id": "brand_new_tenant"},
+        headers={"X-API-Key": res["private_key"]["key"]},
     )
     assert ep_resp.status_code == 200
     ep_data = ep_resp.json()
     assert ep_data["status"] == "ok"
-    assert ep_data["tenant_id"] == "endpoint_tenant"
-    assert ep_data["private_key"]["key"].startswith("sk-endpoint_tenant-")
-    assert ep_data["public_key"]["key"].startswith("pk-endpoint_tenant-")
+    assert ep_data["tenant_id"] == "brand_new_tenant"
+    assert ep_data["private_key"]["key"].startswith("sk-brand_new_tenant-")
+    assert ep_data["public_key"]["key"].startswith("pk-brand_new_tenant-")
 
 
 def test_alias_keys_security_and_production_lockout(client: TestClient, monkeypatch):

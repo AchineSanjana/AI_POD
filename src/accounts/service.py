@@ -16,6 +16,7 @@ import re
 import secrets
 import string
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any
 
 import bcrypt
@@ -46,6 +47,7 @@ from src.utils.key_manager import (
 )
 
 logger = logging.getLogger(__name__)
+_KEY_CLAIM_LOCK = Lock()
 
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
@@ -254,7 +256,21 @@ def signup_company_account(
     # Issue email verification code / token
     verif_info = issue_verification_for_account(account_id, config=cfg)
 
-    # Automatically issue private (sk-...) and public (pk-...) tenant API keys.
+    # In package-first mode the verified Paddle subscription is the only grant.
+    # Signup creates an identity, never API credentials or a separate trial.
+    package_first = os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() in {"1", "true", "yes"}
+    if package_first:
+        logger.info("Created company account '%s' without API keys pending plan", account_id)
+        return {
+            "account_id": account_id, "tenant_id": tenant_id, "company_name": clean_company,
+            "email": clean_email, "created_at": now_iso, "email_verified": False,
+            "verification_sent": True, "email_dispatched": verif_info.get("email_dispatched", False),
+            "private_key": None, "public_key": None,
+            "note": "Choose a plan to start its seven-day Paddle trial and unlock API keys.",
+            "warning": "Choose a plan to start its seven-day Paddle trial and unlock API keys.",
+        }
+
+    # Legacy mode automatically issues private and public tenant API keys.
     # Note: The private key is shown here once upon signup and will not be
     # retrievable in plaintext again from any API endpoint or storage (consistent
     # with how modern API platforms handle secret keys). Frontend Step 24.4
@@ -629,6 +645,10 @@ def regenerate_account_keys(
         raise AccountError("Account not found")
 
     tenant_id = record["tenant_id"]
+    if os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() in {"1", "true", "yes"}:
+        from src.monetization.access import paid_plan_allowed
+        if not paid_plan_allowed(tenant_id, refresh=True):
+            raise AccountError("Choose an active Paddle plan before issuing API keys")
     new_bundle = regenerate_tenant_keys(tenant_id, config=cfg)
     sk = new_bundle["sk"]
     pk = new_bundle["pk"]
@@ -652,6 +672,28 @@ def regenerate_account_keys(
     }
 
 
+def claim_account_keys(account_id: str) -> dict[str, Any]:
+    """Issue a first key pair once, after Paddle confirms a selected plan."""
+    from src.monetization.access import paid_plan_allowed
+
+    record = get_account_by_id(account_id)
+    if not record:
+        raise AccountError("Account not found")
+    tenant_id = record["tenant_id"]
+    if not paid_plan_allowed(tenant_id, refresh=True):
+        raise AccountError("Choose a plan and wait for Paddle to confirm its trial before claiming keys")
+    with _KEY_CLAIM_LOCK:
+        if get_tenant_public_key(tenant_id):
+            raise AccountError("API keys already exist; rotate them if the private key was lost")
+        bundle = issue_tenant_keys(tenant_id)
+    return {
+        "account_id": account_id, "tenant_id": tenant_id,
+        "private_key": bundle["sk"], "public_key": bundle["pk"],
+        "note": "Copy the private key now; it is shown only once.",
+        "warning": "Copy the private key now; it is shown only once.",
+    }
+
+
 def get_account_me_profile(
     account_id: str,
     config: dict[str, Any] | None = None,
@@ -668,7 +710,7 @@ def get_account_me_profile(
 
     tenant_id = record["tenant_id"]
     public_key = get_tenant_public_key(tenant_id, config=cfg)
-    if not public_key:
+    if not public_key and os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() not in {"1", "true", "yes"}:
         raise AccountError(f"No public API key configured for tenant '{tenant_id}'")
 
     from src.utils.config import get_tenant_auth_records
@@ -714,4 +756,5 @@ def get_account_me_profile(
         "mfa_enabled": bool(record.get("mfa_enabled", False)),
         "key_created_at": key_created_at,
         "has_private_key": has_private,
+        "billing_required": os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() in {"1", "true", "yes"},
     }

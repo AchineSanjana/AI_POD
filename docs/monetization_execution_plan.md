@@ -1,5 +1,10 @@
 # AI-POD Monetization & Billing System: Comprehensive Execution Plan
 
+> **Historical draft.** The reviewed PDF-based implementation plan is now
+> [monetization_plan.md](monetization_plan.md). Use that document for current
+> scope, release gates, and implementation status. The figures and provider
+> assumptions below are unvalidated hypotheses.
+
 **Document Version:** 1.0.0  
 **Effective Date:** October 2026  
 **Status:** Strategic Architecture & Execution Blueprint (Pre-Implementation)  

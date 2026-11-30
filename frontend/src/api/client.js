@@ -112,6 +112,7 @@ export const getMe = (explicitToken) => {
   return request('/accounts/me', token ? { headers: { Authorization: `Bearer ${token}` } } : {});
 };
 export const regenerateKeys = () => request('/accounts/keys/regenerate', { method: 'POST' });
+export const claimKeys = () => request('/accounts/keys/claim', { method: 'POST' });
 
 // MFA
 export const mfaSetup   = () => request('/accounts/mfa/setup',   { method: 'POST' });
@@ -240,4 +241,24 @@ export const undoCatalogCommit = () =>
     method: 'POST',
     headers: getCatalogMutationHeaders(),
   });
+
+// Paddle sandbox billing. The API selects prices and resolves the tenant from
+// the existing login session; the browser never receives the server API key.
+export const getBillingCatalog = () => request('/billing/catalog');
+export const getBillingStatus = () => request('/billing/status');
+export const previewBillingPlanChange = (plan_code, interval) =>
+  request('/billing/plan-change/preview', {
+    method: 'POST', body: JSON.stringify({ plan_code, interval }),
+  });
+export const changeBillingPlan = (plan_code, interval) =>
+  request('/billing/plan-change', {
+    method: 'POST', body: JSON.stringify({ plan_code, interval }),
+  });
+export const prepareBillingCheckout = (plan_code, interval) =>
+  request('/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ plan_code, interval }),
+  });
+export const createBillingPortalSession = (action = 'overview') =>
+  request(`/billing/portal-session?action=${encodeURIComponent(action)}`, { method: 'POST' });
 

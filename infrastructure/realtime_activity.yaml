@@ -1,0 +1,32 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Shared seven-day activity store for AI-POD immediate recommendation re-ranking
+Parameters:
+  TableName:
+    Type: String
+    Default: ai-pod-realtime-activity
+Resources:
+  RealtimeActivityTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: subject
+          AttributeType: S
+        - AttributeName: event_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: subject
+          KeyType: HASH
+        - AttributeName: event_key
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at_epoch
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+Outputs:
+  TableName:
+    Value: !Ref RealtimeActivityTable
+  TableArn:
+    Value: !GetAtt RealtimeActivityTable.Arn

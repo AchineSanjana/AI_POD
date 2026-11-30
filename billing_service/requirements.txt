@@ -1,0 +1,5 @@
+boto3>=1.34,<2
+psycopg[binary]>=3.2,<4
+fastapi>=0.110,<1
+uvicorn[standard]>=0.29,<1
+paddle-python-sdk>=1.16,<2

@@ -41,9 +41,11 @@ export default function SignUp() {
     setLoading(true);
     try {
       const data = await signup({ company_name: form.company_name, email: form.email, password: form.password });
-      // Store API keys temporarily so ApiKeys dashboard can show private key once
-      localStorage.setItem('aipod_sk', data.private_key);
-      localStorage.setItem('aipod_pk', data.public_key);
+      // Package-first signup has no keys; legacy deployments may still return them.
+      localStorage.removeItem('aipod_sk');
+      localStorage.removeItem('aipod_pk');
+      if (data.private_key) localStorage.setItem('aipod_sk', data.private_key);
+      if (data.public_key) localStorage.setItem('aipod_pk', data.public_key);
       navigate('/verify-email', {
         state: {
           email: form.email,
