@@ -1,6 +1,8 @@
 """Promotion validity, customer ranking, and the offers route contract."""
 
+import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +12,7 @@ from src.api import recommendations as recommendations_api
 from src.catalog.promotions import active_offer, normalize_offer_fields, rank_offers
 from src.catalog.service import add_product, list_products, update_product
 from src.storage.local_storage import LocalStorage
+from src.telemetry import reader as telemetry_reader
 
 
 NOW = datetime(2026, 12, 5, tzinfo=timezone.utc)
@@ -83,3 +86,22 @@ def test_offers_route_uses_tenant_catalog_and_marks_fallback(monkeypatch):
     assert payload["reason"] == "unknown_customer"
     assert [item["product_id"] for item in payload["recommendations"]] == ["p1"]
     assert payload["recommendations"][0]["offer"]["offer_price"] == 75
+
+
+def test_offer_ctr_counts_only_clicks_from_served_offer_responses(monkeypatch):
+    records = [
+        {"type": "recommendation", "kind": "offer", "rec_id": "served-1"},
+        {"type": "recommendation", "kind": "offer", "rec_id": "served-2"},
+        {"type": "event", "event_type": "click", "source": "offer", "rec_id": "served-1"},
+        {"type": "event", "event_type": "click", "source": "offer", "rec_id": "unrelated"},
+    ]
+    storage = SimpleNamespace(
+        list_files=lambda prefix: [prefix + "part.jsonl"],
+        read_file=lambda path: "\n".join(json.dumps(record) for record in records).encode(),
+    )
+    monkeypatch.setattr(telemetry_reader, "get_active_catalog", lambda *args, **kwargs: {})
+    monkeypatch.setattr(telemetry_reader, "_get_product_names", lambda *args, **kwargs: {})
+    result = telemetry_reader.get_tenant_telemetry("offer_test", days=1, storage=storage, use_cache=False)
+    assert result["offer_requests"] == 2
+    assert result["offer_clicks"] == 2
+    assert result["offer_ctr"] == 0.5

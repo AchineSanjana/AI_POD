@@ -145,6 +145,7 @@ def get_tenant_telemetry(
     recommendation_add_to_carts = 0
     recommendation_purchases = 0
     recommendation_clicked_rec_ids: set[str] = set()
+    offer_served_rec_ids: set[str] = set()
     offer_clicked_rec_ids: set[str] = set()
     offer_clicks = 0
     offer_add_to_carts = 0
@@ -172,6 +173,8 @@ def get_tenant_telemetry(
                     similar_source_counter[str(src_pid)] += 1
             elif r_kind == "offer":
                 offer_requests += 1
+                if rec.get("rec_id"):
+                    offer_served_rec_ids.add(str(rec["rec_id"]))
             else:
                 total_recommendations += 1
                 rec_date = rec.get("ts", "")[:10]
@@ -311,7 +314,7 @@ def get_tenant_telemetry(
         else None
     )
     offer_ctr = (
-        round(min(1.0, len(offer_clicked_rec_ids) / offer_requests), 4)
+        round(len(offer_clicked_rec_ids & offer_served_rec_ids) / offer_requests, 4)
         if offer_requests > 0 else None
     )
 
