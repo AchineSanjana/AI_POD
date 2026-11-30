@@ -24,13 +24,13 @@ The build lets the backend serve Paddle's payment-link page and the `/welcome` p
 
 In pgAdmin, create a local user and an empty database named `aipod`. Give that user access to the database. Use a password containing letters and digits so it is simple to place in the database URL.
 
-Apply the schema **once** from the project folder:
+Apply the current schema from the project folder when setting up, and again after pulling billing updates. Its `CREATE ... IF NOT EXISTS` statements add missing tables and indexes without removing existing rows:
 
 ```powershell
 psql -h localhost -U aipod -d aipod -f billing_service/schema.sql
 ```
 
-If this computer already has an AI-POD billing database, keep it. Do not recreate the database or delete its rows; ask the project owner which additive migrations it needs.
+If this computer already has an AI-POD billing database, keep it. Do not recreate the database or delete its rows. Apply any additional migration files listed in `billing_service/README.md` for its version.
 
 ## 3. Fill in `.env`
 
@@ -101,7 +101,7 @@ Each command prints a different public `https://...trycloudflare.com` address. I
 1. Under **Events > Notifications**, create a notification destination for this computer. Set its URL to the **billing tunnel** plus `/v1/paddle/webhook`. Select `customer.created`, `customer.updated`, `subscription.created`, `subscription.updated`, `subscription.canceled`, and `transaction.completed`. Copy **this destination's signing secret** into `.env` as `PADDLE_SANDBOX_WEBHOOK_SECRET`, then restart Terminal 1.
 2. Under **Checkout > Checkout configuration**, set the default payment link to the **engine tunnel** plus `/static/paddle-payment-link.html`.
 
-The default payment link is an account-wide Paddle setting. Coordinate with the project owner before changing it in a shared sandbox account; a separate sandbox account is easier for independent testing. A Quick Tunnel URL can change when restarted. Update the corresponding Paddle URL whenever that happens. Keep the notification destination and its signing secret; only its URL needs updating.
+Use a separate notification destination and signing secret for each teammate's computer. Do not copy another teammate's notification destination ID or secret: changing its URL would redirect their webhook deliveries to your computer. The default payment link is an account-wide Paddle setting. Coordinate with the project owner before changing it in a shared sandbox account; a separate sandbox account is easier for independent testing. A Quick Tunnel URL can change when restarted. Update the corresponding Paddle URL whenever that happens. Keep the notification destination and its signing secret; only its URL needs updating.
 
 ## 6. Check the full flow
 

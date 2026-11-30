@@ -2,10 +2,14 @@
 # Run from anywhere: .\scripts\start_local_paddle_billing.ps1
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$envFile = Join-Path $repo '.env.paddle-feature.local'
-if (-not (Test-Path -LiteralPath $envFile)) {
-    throw 'Create .env.paddle-feature.local with the sandbox values from .env.paddle-sandbox.example.'
+$envFile = @('.env.paddle-feature.local', '.env.paddle-sandbox.local') |
+    ForEach-Object { Join-Path $repo $_ } |
+    Where-Object { Test-Path -LiteralPath $_ } |
+    Select-Object -First 1
+if (-not $envFile) {
+    throw 'Create .env.paddle-sandbox.local with the values from .env.paddle-sandbox.example.'
 }
+$envName = Split-Path -Leaf $envFile
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw 'Docker is not installed. Follow docs/run_full_app_without_docker.md instead.'
 }
@@ -36,23 +40,23 @@ try {
 $env:PADDLE_GATEWAY_PORT = [string]$gatewayPort
 Push-Location $repo
 try {
-    docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml up -d --wait db
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml up -d --wait db
     if ($LASTEXITCODE -ne 0) { throw 'The billing database could not start.' }
-    docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/01-billing.sql
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml exec -T db psql -U aipod -d aipod -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/01-billing.sql
     if ($LASTEXITCODE -ne 0) { throw 'The additive billing schema could not be applied.' }
-    docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml up -d --build billing engine gateway
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml up -d --build billing engine gateway
     if ($LASTEXITCODE -ne 0) { throw 'The Paddle sandbox stack could not start. Check docker compose logs.' }
-    docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml --profile tunnel up -d tunnel
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel up -d tunnel
     if ($LASTEXITCODE -ne 0) { throw 'The local webhook tunnel could not start.' }
     $tunnelUrl = $null
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $tunnelLogs = docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml --profile tunnel logs --no-color --tail 80 tunnel 2>&1
+        $tunnelLogs = docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel logs --no-color --tail 80 tunnel 2>&1
         $urls = [regex]::Matches(($tunnelLogs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
         if ($urls.Count -gt 0) { $tunnelUrl = $urls[$urls.Count - 1].Value; break }
         Start-Sleep -Seconds 2
     }
     if (-not $tunnelUrl) { throw 'The tunnel did not publish a public URL. Check docker compose logs tunnel.' }
-    docker compose --env-file .env.paddle-feature.local -f compose.paddle-sandbox.yml exec -T billing python -m billing_service.sync_webhook "$tunnelUrl/v1/paddle/webhook"
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml exec -T billing python -m billing_service.sync_webhook "$tunnelUrl/v1/paddle/webhook"
     if ($LASTEXITCODE -ne 0) { throw 'Paddle webhook destination could not be synchronized.' }
     Write-Host "Sandbox billing, engine, and React app are running at http://127.0.0.1:$gatewayPort."
     Write-Host 'Open that address, sign in, then check Plans and billing.'
