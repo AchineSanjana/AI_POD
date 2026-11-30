@@ -114,7 +114,8 @@ def create_paddle_checkout(tenant_id: str, plan_code: str, interval: str = "mont
     if (document.get("environment") != "sandbox"
             or not isinstance(document.get("intent_id"), str)
             or not str(document.get("client_token", "")).startswith("test_")
-            or not str(document.get("price_id", "")).startswith("pri_")):
+            or not str(document.get("price_id", "")).startswith("pri_")
+            or not str(document.get("transaction_id", "")).startswith("txn_")):
         raise ValueError("Invalid Paddle checkout response")
     return document
 

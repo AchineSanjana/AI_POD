@@ -43,6 +43,11 @@ class BillingConnection:
 
     def execute(self, sql, params):
         self.sql, self.params = sql, params
+        if "INSERT INTO paddle_checkout_intents" in sql:
+            self.intent_id = str(params[0])
+            self.intent.update({"plan_code": params[2], "price_id": params[3]})
+        if "SET transaction_id = %s" in sql and "status = 'pending'" in sql:
+            self.intent["transaction_id"] = params[0]
         if "INSERT INTO tenant_entitlements" in sql:
             self.grants += 1
         if "UPDATE paddle_checkout_intents SET status = 'paid'" in sql:
@@ -66,7 +71,8 @@ class BillingConnection:
 
     def fetchone(self):
         if "status = 'pending'" in self.sql and "INTERVAL '30 minutes'" in self.sql:
-            return {"?column?": 1} if self.recent_pending else None
+            return {"intent_id": self.intent_id, "price_id": self.intent["price_id"],
+                    "transaction_id": self.intent["transaction_id"]} if self.recent_pending else None
         if "INSERT INTO paddle_webhook_events" in self.sql:
             event_id = self.params[0]
             if event_id in self.event_ids:
@@ -108,6 +114,7 @@ def test_paddle_signature_requires_raw_body_and_recent_timestamp():
 
 
 def test_checkout_uses_server_selected_price(monkeypatch):
+    monkeypatch.setattr(billing_app, "create_checkout_transaction", lambda *_: "txn_" + "z" * 26)
     monkeypatch.setenv("PADDLE_ENV", "sandbox")
     monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
     for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):
@@ -119,12 +126,14 @@ def test_checkout_uses_server_selected_price(monkeypatch):
     assert result["client_token"].startswith("test_")
     assert result["environment"] == "sandbox"
     assert result["intent_id"]
+    assert result["transaction_id"] == "txn_" + "z" * 26
     yearly = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter", interval="year"), None, BillingConnection())
     assert yearly["price_id"] == YEAR_PRICE_ID
     assert [tier["name"] for tier in catalog_config()["tiers"]] == ["Starter", "Pro", "Advanced"]
 
 
 def test_checkout_blocks_another_purchase_while_confirmation_is_pending(monkeypatch):
+    monkeypatch.setattr(billing_app, "create_checkout_transaction", lambda *_: "txn_" + "z" * 26)
     monkeypatch.setenv("PADDLE_ENV", "sandbox")
     monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
     for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):
@@ -133,12 +142,30 @@ def test_checkout_blocks_another_purchase_while_confirmation_is_pending(monkeypa
     db = BillingConnection()
     db.recent_pending = True
     with pytest.raises(HTTPException) as error:
-        create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter"), None, db)
+        create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="growth"), None, db)
     assert error.value.status_code == 409
-    assert "already in progress" in error.value.detail
+    assert "different plan checkout" in error.value.detail
+
+
+def test_checkout_reopens_same_draft_transaction(monkeypatch):
+    monkeypatch.setenv("PADDLE_ENV", "sandbox")
+    monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
+    for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_MONTH_PRICE_ID", "pri_" + monthly * 26)
+        monkeypatch.setenv(f"PADDLE_SANDBOX_{code}_YEAR_PRICE_ID", "pri_" + yearly * 26)
+    db = BillingConnection()
+    db.recent_pending = True
+    db.intent["transaction_id"] = "txn_" + "z" * 26
+    monkeypatch.setattr(billing_app, "checkout_transaction_status", lambda *_: "draft")
+    monkeypatch.setattr(billing_app, "create_checkout_transaction", lambda *_: pytest.fail("created duplicate transaction"))
+    first = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter"), None, db)
+    second = create_paddle_checkout("company_one", SandboxCheckoutRequest(plan_code="starter"), None, db)
+    assert first["intent_id"] == second["intent_id"] == db.intent_id
+    assert first["transaction_id"] == second["transaction_id"] == db.intent["transaction_id"]
 
 
 def test_checkout_rejects_existing_paddle_trial(monkeypatch):
+    monkeypatch.setattr(billing_app, "create_checkout_transaction", lambda *_: "txn_" + "z" * 26)
     monkeypatch.setenv("PADDLE_ENV", "sandbox")
     monkeypatch.setenv("PADDLE_SANDBOX_CLIENT_TOKEN", "test_client_token")
     for code, monthly, yearly in (("STARTER", "a", "b"), ("GROWTH", "c", "d"), ("SCALE", "e", "f")):

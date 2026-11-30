@@ -68,7 +68,13 @@ def checkout(
         return create_paddle_checkout(account["tenant_id"], selection.plan_code, selection.interval)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 409:
-            raise HTTPException(status_code=409, detail="This account already has an active plan") from exc
+            try:
+                detail = exc.response.json().get("detail", "Checkout cannot continue right now")
+            except ValueError:
+                detail = "Checkout cannot continue right now"
+            if not isinstance(detail, str):
+                detail = "Checkout cannot continue right now"
+            raise HTTPException(status_code=409, detail=detail) from exc
         logger.warning("Paddle checkout failed for tenant %s: %s", account["tenant_id"], type(exc).__name__)
         raise HTTPException(status_code=503, detail="Paddle sandbox checkout is unavailable") from exc
     except (requests.RequestException, RuntimeError, ValueError) as exc:

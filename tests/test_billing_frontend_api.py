@@ -1,6 +1,7 @@
 """Billing routes use the existing login session as the tenant authority."""
 
 from fastapi.testclient import TestClient
+from requests import HTTPError, Response
 
 from src.accounts.session import get_current_account
 from src.api.app import app
@@ -65,3 +66,22 @@ def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
                     ("signed_in_company", "portal", "cancel"),
                     ("signed_in_company", "starter", True, "year"),
                     ("signed_in_company", "starter", False, "year")]
+
+
+def test_checkout_conflict_keeps_billing_service_message(monkeypatch):
+    app.dependency_overrides[get_current_account] = lambda: {"tenant_id": "signed_in_company"}
+    upstream = Response()
+    upstream.status_code = 409
+    upstream._content = b'{"detail":"A different plan checkout is open."}'
+
+    def conflicting_checkout(*_):
+        raise HTTPError(response=upstream)
+
+    monkeypatch.setattr("src.api.billing.create_paddle_checkout", conflicting_checkout)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/v1/billing/checkout", json={"plan_code": "starter", "interval": "month"})
+            assert response.status_code == 409
+            assert response.json()["detail"] == "A different plan checkout is open."
+    finally:
+        app.dependency_overrides.clear()

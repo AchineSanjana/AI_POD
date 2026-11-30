@@ -22,7 +22,10 @@ from pydantic import BaseModel
 from paddle_billing.Exceptions.ApiError import ApiError
 
 from billing_service.fulfillment import dispatch_verified_event, parse_verified_event
-from billing_service.paddle import catalog_config, checkout_config, create_portal_session_url, verify_signature
+from billing_service.paddle import (
+    catalog_config, checkout_config, checkout_transaction_status,
+    create_checkout_transaction, create_portal_session_url, verify_signature,
+)
 from billing_service.plan_changes import (
     apply_change, billing_mode, change_kind, price_details, preview_change, target_price,
 )
@@ -352,18 +355,39 @@ def create_paddle_checkout(
     if existing and existing["plan_code"] != "trial" and existing["status"] in {"active", "trialing", "past_due"}:
         raise HTTPException(status_code=409, detail="An active package already exists")
     pending = conn.execute(
-        "SELECT 1 FROM paddle_checkout_intents WHERE tenant_id = %s AND status = 'pending' "
-        "AND created_at > NOW() - INTERVAL '30 minutes' LIMIT 1", (tenant_id,),
+        "SELECT intent_id, price_id, transaction_id FROM paddle_checkout_intents "
+        "WHERE tenant_id = %s AND status = 'pending' "
+        "AND created_at > NOW() - INTERVAL '30 minutes' "
+        "ORDER BY created_at DESC LIMIT 1 FOR UPDATE", (tenant_id,),
     ).fetchone()
-    if pending:
-        raise HTTPException(status_code=409, detail="A checkout is already in progress. Wait for confirmation before starting another.")
-    intent_id = uuid.uuid4()
-    conn.execute(
-        "INSERT INTO paddle_checkout_intents (intent_id, tenant_id, plan_code, price_id) VALUES (%s, %s, %s, %s)",
-        (intent_id, tenant_id, details.plan_code, price_id),
-    )
-    return {"intent_id": str(intent_id), "client_token": token, "price_id": price_id,
-            "environment": "sandbox"}
+    if pending and pending["price_id"] != price_id:
+        raise HTTPException(status_code=409, detail="A different plan checkout is open. Finish it or retry after it expires.")
+    intent_id = pending["intent_id"] if pending else uuid.uuid4()
+    transaction_id = pending["transaction_id"] if pending else None
+    if not pending:
+        conn.execute(
+            "INSERT INTO paddle_checkout_intents (intent_id, tenant_id, plan_code, price_id) VALUES (%s, %s, %s, %s)",
+            (intent_id, tenant_id, details.plan_code, price_id),
+        )
+    try:
+        if transaction_id:
+            transaction_status = checkout_transaction_status(transaction_id)
+            if transaction_status not in {"draft", "ready"}:
+                raise HTTPException(status_code=409, detail="Payment is processing. Refresh your plan status before trying again.")
+        else:
+            transaction_id = create_checkout_transaction(price_id, str(intent_id))
+            conn.execute(
+                "UPDATE paddle_checkout_intents SET transaction_id = %s, updated_at = NOW() "
+                "WHERE intent_id = %s AND status = 'pending'",
+                (transaction_id, intent_id),
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Paddle checkout preparation failed for tenant %s: %s", tenant_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Paddle checkout could not be prepared. Try again.") from exc
+    return {"intent_id": str(intent_id), "transaction_id": transaction_id,
+            "client_token": token, "price_id": price_id, "environment": "sandbox"}
 
 
 def _plan_change_context(conn: Any, tenant_id: str, target: str, target_interval: str | None = None) -> dict[str, Any]:

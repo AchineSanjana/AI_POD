@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 from paddle_billing import Client, Environment, Options
 from paddle_billing.Notifications import Secret, Verifier
 from paddle_billing.Resources.CustomerPortalSessions.Operations.CreateCustomerPortalSession import CreateCustomerPortalSession
+from paddle_billing.Resources.Transactions.Operations.CreateTransaction import CreateTransaction
+from paddle_billing.Resources.Transactions.Operations.Create.TransactionCreateItem import TransactionCreateItem
 
 PLAN_LIMITS = {
     "starter": (100_000, 1_000_000, 120),
@@ -59,6 +61,31 @@ def checkout_config(plan_code: str, interval: str = "month") -> tuple[str, str]:
     catalog = catalog_config()
     tier = next(tier for tier in catalog["tiers"] if tier["code"] == plan_code)
     return catalog["client_token"], tier["priceId"][interval]
+
+
+def checkout_client() -> Client:
+    if os.environ.get("PADDLE_ENV") != "sandbox":
+        raise ValueError("Set PADDLE_ENV=sandbox before preparing checkout")
+    key = os.environ.get("PADDLE_SANDBOX_API_KEY", "").strip()
+    if not key.startswith("pdl_sdbx_apikey_"):
+        raise ValueError("Paddle sandbox API key is not configured")
+    return Client(key, options=Options(Environment.SANDBOX), timeout=12.0, retry_count=1)
+
+
+def create_checkout_transaction(price_id: str, intent_id: str) -> str:
+    """Create one draft transaction that can be reopened without a second charge."""
+    transaction = checkout_client().transactions.create(CreateTransaction(
+        items=[TransactionCreateItem(price_id=price_id, quantity=1)],
+        custom_data={"intent_id": intent_id},
+    ))
+    if not re.fullmatch(r"txn_[a-z0-9]{26}", transaction.id):
+        raise ValueError("Paddle returned an invalid transaction ID")
+    return transaction.id
+
+
+def checkout_transaction_status(transaction_id: str) -> str:
+    status = checkout_client().transactions.get(transaction_id).status
+    return str(getattr(status, "value", status))
 
 
 def verify_signature(body: bytes, header: str, secret: str) -> bool:

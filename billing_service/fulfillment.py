@@ -321,6 +321,8 @@ def handle_transaction_completed(conn: Any, event: VerifiedPaddleEvent) -> str:
     transaction_id = data.get("id")
     if not isinstance(transaction_id, str) or not transaction_id.startswith("txn_"):
         raise HTTPException(status_code=400, detail="Invalid Paddle transaction ID")
+    if intent["transaction_id"] and intent["transaction_id"] != transaction_id:
+        raise HTTPException(status_code=409, detail="Paddle transaction does not match checkout intent")
     conn.execute(
         "UPDATE paddle_checkout_intents SET status = 'paid', transaction_id = %s, subscription_id = %s, "
         "last_event_at = %s, updated_at = NOW() WHERE intent_id = %s",

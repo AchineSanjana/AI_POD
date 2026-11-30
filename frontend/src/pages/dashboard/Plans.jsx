@@ -80,6 +80,10 @@ export default function Plans() {
         setMessage('The test payment was declined. Try another sandbox card in Paddle Checkout.');
       } else if (event?.name === 'checkout.completed') {
         setMessage('Checkout completed. Waiting for Paddle to confirm your subscription.');
+      } else if (event?.name === 'checkout.closed') {
+        setMessage('Checkout closed. You can reopen the same plan without starting over.');
+      } else if (event?.name === 'checkout.loaded') {
+        setMessage('Paddle Checkout is ready. Enter the sandbox card details to continue.');
       } else if (event?.name === 'checkout.error' || event?.name === 'checkout.payment.error') {
         setMessage('Paddle Checkout could not continue. Please try again.');
       }
@@ -158,12 +162,11 @@ export default function Plans() {
     setMessage('Preparing Paddle sandbox checkout…');
     try {
       const intent = await prepareBillingCheckout(tier.code, interval);
-      if (intent.environment !== 'sandbox' || intent.price_id !== priceId || !intent.intent_id) {
+      if (intent.environment !== 'sandbox' || intent.price_id !== priceId || !intent.intent_id || !/^txn_[a-z0-9]{26}$/.test(intent.transaction_id)) {
         throw new Error('The checkout price changed. Refresh the page and try again.');
       }
       paddle.Checkout.open({
-        items: [{ priceId, quantity: 1 }],
-        customData: { intent_id: intent.intent_id },
+        transactionId: intent.transaction_id,
         ...(user?.email ? { customer: { email: user.email } } : {}),
         settings: {
           displayMode: 'overlay',
@@ -171,7 +174,7 @@ export default function Plans() {
           successUrl: `${window.location.origin}/welcome`,
         },
       });
-      setMessage('Complete the test payment in Paddle Checkout.');
+      setMessage('Opening Paddle Checkout…');
     } catch (error) {
       setMessage(error.message || 'Could not open Paddle Checkout.');
     } finally {
