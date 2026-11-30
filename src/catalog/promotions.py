@@ -92,15 +92,23 @@ def active_offer(product: dict[str, Any], now: datetime | None = None) -> dict[s
 
 def rank_offers(active_products: dict[str, dict[str, Any]],
                 personalized_products: list[dict[str, Any]], top_n: int,
-                now: datetime | None = None) -> list[dict[str, Any]]:
-    """Prioritize offers for model-ranked products, then related categories."""
+                now: datetime | None = None,
+                customer_signals: dict[str, float] | None = None) -> list[dict[str, Any]]:
+    """Rank valid offers using model order, customer activity, and category variety."""
     candidates = []
     rank = {str(item["product_id"]): index for index, item in enumerate(personalized_products)}
+    signals = customer_signals or {}
     categories: Counter[str] = Counter()
     brands: Counter[str] = Counter()
     for index, item in enumerate(personalized_products[:30]):
         product = active_products.get(str(item["product_id"]), {})
-        weight = 30 - index
+        weight = 1.0 / (index + 1)
+        if product.get("category"):
+            categories[str(product["category"]).casefold()] += weight
+        if product.get("brand"):
+            brands[str(product["brand"]).casefold()] += weight
+    for product_id, weight in signals.items():
+        product = active_products.get(product_id, {})
         if product.get("category"):
             categories[str(product["category"]).casefold()] += weight
         if product.get("brand"):
@@ -109,18 +117,35 @@ def rank_offers(active_products: dict[str, dict[str, Any]],
         offer = active_offer(product, now=now)
         if not offer:
             continue
-        if product_id in rank:
-            score = 100000 - rank[product_id] * 100
-        else:
-            score = (categories[str(product.get("category") or "").casefold()] * 10
-                     + brands[str(product.get("brand") or "").casefold()] * 3
-                     + offer["discount_percent"])
+        category = str(product.get("category") or "").casefold()
+        brand = str(product.get("brand") or "").casefold()
+        score = (
+            (24.0 / (rank[product_id] + 1) if product_id in rank else 0.0)
+            + 30.0 * math.log1p(max(0.0, signals.get(product_id, 0.0)))
+            + 3.0 * math.log1p(max(0.0, categories[category]))
+            + 1.5 * math.log1p(max(0.0, brands[brand]))
+            + offer["discount_percent"] * 0.02
+        )
         candidates.append((score, product_id, product, offer))
     candidates.sort(key=lambda item: (-item[0], item[1]))
+
+    # Keep one broad category from filling the whole storefront when alternatives exist.
+    chosen = []
+    category_counts: Counter[str] = Counter()
+    for candidate in candidates:
+        category = str(candidate[2].get("category") or "General").casefold()
+        if category_counts[category] < 2:
+            chosen.append(candidate)
+            category_counts[category] += 1
+        if len(chosen) >= top_n:
+            break
+    if len(chosen) < top_n:
+        chosen_ids = {candidate[1] for candidate in chosen}
+        chosen.extend(candidate for candidate in candidates if candidate[1] not in chosen_ids)
     return [
         {"rank": index, "product_id": pid, "product_name": product.get("product_name"),
          "category": product.get("category"), "price": product.get("price"),
          "image_url": product.get("image_url"), "product_url": product.get("product_url"),
          "offer": offer}
-        for index, (_, pid, product, offer) in enumerate(candidates[:top_n], start=1)
+        for index, (_, pid, product, offer) in enumerate(chosen[:top_n], start=1)
     ]

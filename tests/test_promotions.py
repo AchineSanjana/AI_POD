@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from src.api.app import app
 from src.api import recommendations as recommendations_api
 from src.catalog.promotions import active_offer, normalize_offer_fields, rank_offers
+from src.catalog import offer_signals
 from src.catalog.service import add_product, list_products, update_product
 from src.storage.local_storage import LocalStorage
 from src.telemetry import reader as telemetry_reader
@@ -52,6 +53,63 @@ def test_rank_offers_prefers_customer_matches_and_excludes_invalid():
     ranked = rank_offers(products, [{"product_id": "p1"}], 4, now=NOW)
     assert [item["product_id"] for item in ranked] == ["p1", "p3", "p2"]
     assert all(item["offer"] for item in ranked)
+
+
+def test_offer_order_changes_with_customer_history_and_live_purchase(tmp_path, monkeypatch):
+    storage = LocalStorage(tmp_path)
+    storage.write_file(
+        "data/processed/demo/interactions.csv",
+        b"customer_id,product_id,weight\nalice,backpack,4\nbob,router,4\n",
+    )
+    products = {
+        "backpack": _product("backpack", "Bags", 75),
+        "router": _product("router", "Networking", 75),
+        "coffee": _product("coffee", "Kitchen", 75),
+    }
+    monkeypatch.setattr(offer_signals, "_BUFFER", [])
+    alice = offer_signals.customer_offer_signals("demo", "alice", storage, now=NOW)
+    bob = offer_signals.customer_offer_signals("demo", "bob", storage, now=NOW)
+    assert rank_offers(products, [], 3, now=NOW, customer_signals=alice)[0]["product_id"] == "backpack"
+    assert rank_offers(products, [], 3, now=NOW, customer_signals=bob)[0]["product_id"] == "router"
+
+    offer_signals._BUFFER.append({
+        "type": "event", "tenant_id": "demo", "customer_id": "alice",
+        "product_id": "coffee", "event_type": "purchase", "ts": NOW.isoformat(),
+    })
+    after_purchase = offer_signals.customer_offer_signals("demo", "alice", storage, now=NOW)
+    assert rank_offers(products, [], 3, now=NOW, customer_signals=after_purchase)[0]["product_id"] == "coffee"
+
+
+def test_recent_click_changes_offer_order_without_retraining(tmp_path, monkeypatch):
+    storage = LocalStorage(tmp_path)
+    products = {
+        "headphones": _product("headphones", "Audio", 75),
+        "lamp": _product("lamp", "Home", 75),
+    }
+    monkeypatch.setattr(offer_signals, "_BUFFER", [{
+        "type": "event", "tenant_id": "demo", "customer_id": "alice",
+        "product_id": "lamp", "event_type": "click", "ts": NOW.isoformat(),
+    }])
+    signals = offer_signals.customer_offer_signals("demo", "alice", storage, now=NOW)
+    assert rank_offers(products, [{"product_id": "headphones"}], 2, now=NOW,
+                       customer_signals=signals)[0]["product_id"] == "lamp"
+
+
+def test_offer_signals_read_flushed_events_and_ignore_test_traffic(tmp_path, monkeypatch):
+    storage = LocalStorage(tmp_path)
+    records = [
+        {"type": "event", "customer_id": "alice", "product_id": "book",
+         "event_type": "click", "ts": NOW.isoformat(), "request_source": "live"},
+        {"type": "event", "customer_id": "alice", "product_id": "lamp",
+         "event_type": "purchase", "ts": NOW.isoformat(), "request_source": "test"},
+        {"type": "event", "customer_id": "bob", "product_id": "router",
+         "event_type": "purchase", "ts": NOW.isoformat(), "request_source": "live"},
+    ]
+    storage.write_file("data/telemetry/demo/2026-12-05/part-1.jsonl",
+                       "\n".join(json.dumps(record) for record in records).encode())
+    monkeypatch.setattr(offer_signals, "_BUFFER", [])
+    signals = offer_signals.customer_offer_signals("demo", "alice", storage, now=NOW)
+    assert signals == {"book": 12.0}
 
 
 def test_catalog_offer_create_and_clear(tmp_path):

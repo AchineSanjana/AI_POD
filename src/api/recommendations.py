@@ -27,6 +27,7 @@ from src.api.schemas import (
     SimilarProductsResponse,
 )
 from src.catalog.active_set import get_active_catalog
+from src.catalog.offer_signals import customer_offer_signals
 from src.catalog.promotions import active_offer, rank_offers
 from src.similarity import find_similar_products
 from src.storage import get_storage_backend
@@ -584,7 +585,9 @@ def get_personalized_offers(
     active_set = get_active_catalog(tenant_id) or {}
     if active_set:
         candidates, fallback, reason = _recommend_for_customer(tenant_id, clean_cid, 100)
-        offers = rank_offers(active_set, candidates, top_n)
+        storage = get_storage_backend()
+        signals = customer_offer_signals(tenant_id, clean_cid, storage)
+        offers = rank_offers(active_set, candidates, top_n, customer_signals=signals)
     else:
         offers, fallback, reason = [], True, "no_catalog"
     rec_id = secrets.token_hex(8)

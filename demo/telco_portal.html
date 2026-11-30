@@ -1417,7 +1417,7 @@
             <h2 class="section-title">Offers for Your Line</h2>
             <span class="badge-ml" id="offersBadge">Live catalog offers</span>
           </div>
-          <p class="section-subtitle" id="offersStatus">Current discounts from your company catalog, ranked for this subscriber.</p>
+          <p class="section-subtitle" id="offersStatus">Current discounts ranked from this subscriber's saved history and recent activity.</p>
         </div>
       </div>
       <div id="offersGrid"></div>
@@ -1735,6 +1735,16 @@
 
     // Interaction Triggers
     let currentRecommendationRecId = null;
+    let offerRefreshTimer = null;
+
+    function refreshOffersAfterInteraction(customerId) {
+      clearTimeout(offerRefreshTimer);
+      offerRefreshTimer = setTimeout(() => {
+        if (document.getElementById('subscriberSelect').value === customerId) {
+          loadSubscriberOffers(customerId);
+        }
+      }, 600);
+    }
 
     function trackServiceView(productId, productName, source = 'organic', recId = null) {
       const customerId = document.getElementById('subscriberSelect').value;
@@ -1742,6 +1752,8 @@
         window.AIPod.track('click', productId, {
           source, rec_id: recId, customerId,
           keepalive: true
+        }).then((result) => {
+          if (result && result.status === 'accepted') refreshOffersAfterInteraction(customerId);
         });
         logActivityStream(customerId, 'click', productId, source);
       }
@@ -1758,6 +1770,8 @@
         window.AIPod.track('add_to_cart', productId, {
           quantity: 1, source, rec_id: recId,
           customerId
+        }).then((result) => {
+          if (result && result.status === 'accepted') refreshOffersAfterInteraction(customerId);
         });
         logActivityStream(customerId, 'add_to_cart', productId, source);
       }
@@ -1934,22 +1948,43 @@
       const status = document.getElementById('offersStatus');
       const badge = document.getElementById('offersBadge');
       if (!grid || !window.AIPod) return;
+      if (CONFIG.publicKey === 'pk-telco-xxxx') {
+        grid.textContent = 'Open Settings and enter your company public key to see its offers.';
+        status.textContent = 'Your company offers appear after you connect the public API key.';
+        return;
+      }
       grid.textContent = 'Loading current offers...';
       try {
         window.AIPod.init({ baseUrl: CONFIG.baseUrl, apiKey: CONFIG.publicKey, currency: 'LKR', locale: 'en-LK' });
         window.AIPod.identify(customerId);
-        const offers = await window.AIPod.getOffers(customerId, { topN: 4 });
+        const offers = await window.AIPod.getOffers(customerId, { topN: 8 });
+        if (document.getElementById('subscriberSelect').value !== customerId) return;
         window.AIPod.renderWidget('offersGrid', offers, {
           title: 'Current offers',
           emptyMessage: 'No active offers for this account. Add promotions in the AI POD Catalog.',
-          onProductClick: (product) => {
-            showToast(`Opened offer: ${product.product_name || product.product_id}`);
-            logActivityStream(customerId, 'click', product.product_id, 'offer');
+          trackClicks: false,
+          onProductClick: async (product) => {
+            const result = await window.AIPod.track('click', product.product_id, {
+              source: 'offer', rec_id: offers.rec_id, customerId, keepalive: true
+            });
+            if (result && result.status === 'accepted') {
+              showToast(`Opened offer: ${product.product_name || product.product_id}`);
+              logActivityStream(customerId, 'click', product.product_id, 'offer');
+              refreshOffersAfterInteraction(customerId);
+            } else {
+              showToast('Could not record this offer click. Check the API connection.');
+            }
           }
         });
         grid.querySelectorAll('.aipod-product-card').forEach((card, index) => {
           const offer = offers[index];
           if (!offer) return;
+          if (index === 0) {
+            const topBadge = document.createElement('strong');
+            topBadge.className = 'aipod-offer-badge';
+            topBadge.textContent = offers.fallback ? 'Popular offer' : 'Best match for this subscriber';
+            card.prepend(topBadge);
+          }
           const addButton = document.createElement('button');
           addButton.type = 'button';
           addButton.className = 'btn-activate';
