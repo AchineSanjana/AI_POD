@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
+import PublicPlans from '../components/PublicPlans';
 import {
   Zap, Upload, Brain, Code2, ArrowRight, CheckCircle2,
   BarChart3, ShieldCheck, Rocket, Globe, Star, ChevronRight,
@@ -52,14 +53,14 @@ function FeatureCard({ icon: Icon, title, desc, color }) {
 /* ── Industry Demo Card ─────────────────────────────────────── */
 function IndustryCard({ emoji, label, desc, color }) {
   return (
-    <Link to="/signup" className="card" style={{ textAlign: 'center', cursor: 'pointer', background: `linear-gradient(135deg,${color}10,transparent)`, display: 'block', transition: 'transform .2s, border-color .2s' }}
+    <a href="/#pricing" className="card" style={{ textAlign: 'center', cursor: 'pointer', background: `linear-gradient(135deg,${color}10,transparent)`, display: 'block', transition: 'transform .2s, border-color .2s' }}
       onMouseEnter={e => { e.currentTarget.style.transform='translateY(-4px)'; e.currentTarget.style.borderColor=`${color}40`; }}
       onMouseLeave={e => { e.currentTarget.style.transform='translateY(0)'; e.currentTarget.style.borderColor='var(--border)'; }}>
       <div style={{ fontSize: 40, marginBottom: 12 }}>{emoji}</div>
       <h4 style={{ marginBottom: 6 }}>{label}</h4>
       <p style={{ fontSize: 13, marginBottom: 12 }}>{desc}</p>
-      <span style={{ fontSize: 12, color: color, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>Start for free <ArrowRight size={12}/></span>
-    </Link>
+      <span style={{ fontSize: 12, color: color, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>View plans <ArrowRight size={12}/></span>
+    </a>
   );
 }
 
@@ -93,9 +94,7 @@ export default function Landing() {
           </p>
 
           <div className="animate-fade-up" style={{ animationDelay: '.3s', display: 'flex', gap: 16, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <Link to="/signup" className="btn btn-primary btn-lg">
-              Get Started Free <ArrowRight size={18} />
-            </Link>
+            <a href="#pricing" className="btn btn-primary btn-lg">View Plans <ArrowRight size={18} /></a>
             <Link to="/how-it-works" className="btn btn-secondary btn-lg">
               How It Works
             </Link>
@@ -110,7 +109,7 @@ export default function Landing() {
           {/* Live demo chip */}
           <div className="animate-fade-up" style={{ animationDelay: '.4s', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 40, color: 'var(--text-muted)', fontSize: 13 }}>
             <div style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--success)', animation: 'pulse-glow 2s infinite' }} />
-            Live on production · No credit card required
+            Seven day trial with a selected plan
           </div>
         </div>
       </section>
@@ -208,6 +207,8 @@ export default function Landing() {
       </section>
 
       {/* ── CTA Banner ───────────────────────────────────────── */}
+      <PublicPlans />
+
       <section className="section-sm">
         <div className="container">
           <div style={{
@@ -227,9 +228,7 @@ export default function Landing() {
               </div>
               <h2 style={{ marginBottom: 16 }}>Start recommending in<br /><span className="gradient-text">under 10 minutes</span></h2>
               <p style={{ marginBottom: 32, maxWidth: 480, margin: '0 auto 32px' }}>Join businesses using AI_POD to deliver personalized experiences that drive revenue.</p>
-              <Link to="/signup" className="btn btn-primary btn-lg">
-                Create Free Account <ArrowRight size={18} />
-              </Link>
+              <a href="#pricing" className="btn btn-primary btn-lg">Choose a Plan <ArrowRight size={18} /></a>
             </div>
           </div>
         </div>
@@ -245,7 +244,7 @@ export default function Landing() {
             <span style={{ fontFamily: 'Outfit', fontWeight: 700 }}>AI_POD</span>
           </div>
           <div style={{ display: 'flex', gap: 24, color: 'var(--text-muted)', fontSize: 13 }}>
-            <Link to="/signup">Get Started</Link>
+            <a href="#pricing">Plans</a>
             <Link to="/signin">Sign In</Link>
             <Link to="/features">Features</Link>
             <Link to="/how-it-works">How It Works</Link>

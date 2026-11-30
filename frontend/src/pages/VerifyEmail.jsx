@@ -7,6 +7,8 @@ export default function VerifyEmail() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const chosenPlan = ['starter', 'growth', 'scale'].includes(searchParams.get('plan')) ? searchParams.get('plan') : null;
+  const planQuery = chosenPlan ? `?plan=${chosenPlan}&interval=${searchParams.get('interval') === 'year' ? 'year' : 'month'}` : '';
 
   // Read email from router state or query param
   const initialEmail = location.state?.email || searchParams.get('email') || '';
@@ -134,7 +136,7 @@ export default function VerifyEmail() {
       await verifyEmail({ email: email.trim(), code: code.trim() });
       setSuccessMsg('Email verified successfully! Redirecting to sign in...');
       setTimeout(() => {
-        navigate('/signin', {
+        navigate(`/signin${planQuery}`, {
           state: {
             email: email.trim(),
             message: 'Email verified successfully. Please sign in to continue.',

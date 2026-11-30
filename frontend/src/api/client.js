@@ -245,6 +245,7 @@ export const undoCatalogCommit = () =>
 // Paddle sandbox billing. The API selects prices and resolves the tenant from
 // the existing login session; the browser never receives the server API key.
 export const getBillingCatalog = () => request('/billing/catalog');
+export const getPublicBillingCatalog = () => request('/billing/public-catalog');
 export const getBillingStatus = () => request('/billing/status');
 export const previewBillingPlanChange = (plan_code, interval) =>
   request('/billing/plan-change/preview', {

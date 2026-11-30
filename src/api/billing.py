@@ -54,6 +54,13 @@ def catalog(
     return result
 
 
+@router.get("/public-catalog")
+def public_catalog(request: Request, response: Response) -> dict[str, Any]:
+    """Expose only browser-safe plan metadata before account creation."""
+    result = catalog(request, response, {})
+    return {key: result[key] for key in ("environment", "client_token", "tiers", "country_code") if key in result}
+
+
 @router.post("/checkout")
 def checkout(
     selection: CheckoutSelection,

@@ -227,9 +227,9 @@ export default function Features() {
           </RevealDiv>
           <RevealDiv delay={300}>
             <div style={{ display: 'flex', gap: 14, justifyContent: 'center', flexWrap: 'wrap' }}>
-              <Link to="/signup" className="btn btn-primary btn-lg">
-                Get Started Free <ArrowRight size={17} />
-              </Link>
+              <a href="/#pricing" className="btn btn-primary btn-lg">
+                View Plans <ArrowRight size={17} />
+              </a>
               <Link to="/how-it-works" className="btn btn-secondary btn-lg">
                 See How It Works
               </Link>
@@ -386,12 +386,12 @@ export default function Features() {
               <div style={{ position: 'relative', zIndex: 1 }}>
                 <h2 style={{ marginBottom: 14 }}>All these features,<br /><span className="gradient-text">free to get started.</span></h2>
                 <p style={{ marginBottom: 32, maxWidth: 400, margin: '0 auto 32px' }}>
-                  No credit card. No ML team. Just upload your data and go.
+                  Choose a plan and start with a seven day trial. No ML team needed.
                 </p>
                 <div style={{ display: 'flex', gap: 14, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <Link to="/signup" className="btn btn-primary btn-lg">
-                    Create Free Account <ArrowRight size={17} />
-                  </Link>
+                  <a href="/#pricing" className="btn btn-primary btn-lg">
+                    Choose a Plan <ArrowRight size={17} />
+                  </a>
                   <Link to="/how-it-works" className="btn btn-secondary btn-lg">
                     How It Works
                   </Link>
@@ -412,7 +412,7 @@ export default function Features() {
           <div style={{ display: 'flex', gap: 20, fontSize: 13, color: 'var(--text-muted)' }}>
             <Link to="/">Home</Link>
             <Link to="/how-it-works">How It Works</Link>
-            <Link to="/signup">Get Started</Link>
+            <a href="/#pricing">View Plans</a>
             <Link to="/signin">Sign In</Link>
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>© 2026 AI_POD</div>

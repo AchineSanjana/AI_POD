@@ -28,6 +28,7 @@
 .billing-card li { display: flex; align-items: flex-start; gap: 9px; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 .billing-card li svg { flex-shrink: 0; color: #34d399; margin-top: 2px; }
 .billing-card > button { justify-content: center; width: 100%; }
+.billing-card > a.btn { justify-content: center; width: 100%; }
 .billing-footnote { margin-top: 20px; }
 .billing-loading { color: var(--text-secondary); }
 @media (max-width: 1000px) { .billing-grid { grid-template-columns: 1fr; } .billing-description { min-height: 0; } }

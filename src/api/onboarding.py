@@ -21,6 +21,7 @@ from src.api.auth import (
     get_current_tenant,
     get_tenant_for_admin_action,
     require_package_for_account_key,
+    require_package_for_training,
     load_tenant_auth,
 )
 from src.utils.atomic_yaml import atomic_dump_yaml, atomic_yaml_write_lock
@@ -109,6 +110,7 @@ def _execute_training_job(tenant_id: str, config: dict) -> None:
     """Worker function that runs the multi-model tournament recommendation pipeline."""
     storage = get_storage_backend(config)
     try:
+        require_package_for_training(tenant_id)
         from src.pipeline.run import run_tenant_pipeline
 
         run_tenant_pipeline(
@@ -118,6 +120,12 @@ def _execute_training_job(tenant_id: str, config: dict) -> None:
         )
     except Exception as exc:
         logger.exception("Training failed for tenant %s: %s", tenant_id, exc)
+        if isinstance(exc, HTTPException) and exc.status_code == 403:
+            _save_training_status(
+                tenant_id=tenant_id, status_val="failed",
+                message="Training requires an active Paddle plan.",
+                storage=storage, error="subscription_inactive",
+            )
     finally:
         _ACTIVE_TRAINING_THREADS.pop(tenant_id, None)
 
@@ -386,6 +394,7 @@ def train_tenant(
     tenant_id: str = Depends(get_tenant_for_admin_action),
 ) -> OnboardTrainResponse:
     """Asynchronously train and persist recommendation model artifacts for the authenticated tenant."""
+    require_package_for_training(tenant_id)
     config = load_config()
     tenants = config.get("tenants", {})
     if tenant_id not in tenants:

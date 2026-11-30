@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { initializePaddle } from '@paddle/paddle-js';
+import { useSearchParams } from 'react-router-dom';
 import { Check, CreditCard, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -50,11 +51,13 @@ const LOCAL_PREVIEW_TIERS = [
 ];
 
 export default function Plans() {
+  const [searchParams] = useSearchParams();
+  const chosenPlan = ['starter', 'growth', 'scale'].includes(searchParams.get('plan')) ? searchParams.get('plan') : null;
   const { user, refreshPlan } = useAuth();
   const [catalog, setCatalog] = useState(null);
   const [paddle, setPaddle] = useState(null);
   const [prices, setPrices] = useState({});
-  const [interval, setInterval] = useState('month');
+  const [interval, setInterval] = useState(searchParams.get('interval') === 'year' ? 'year' : 'month');
   const [subscription, setSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -288,6 +291,10 @@ export default function Plans() {
           <button type="button" className={interval === 'year' ? 'selected' : ''} onClick={() => setInterval('year')}>Yearly</button>
         </div>
       </div>
+
+      {chosenPlan && !hasPlan && <div className="billing-message" role="status">
+        You chose {catalog?.tiers.find((tier) => tier.code === chosenPlan)?.name || chosenPlan} with {interval === 'year' ? 'yearly' : 'monthly'} billing. Subscribe below to start your seven day trial.
+      </div>}
 
       {message && <div className="billing-message" role="status">{message}
         {!loading && !paddle && <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRetry((value) => value + 1)}>Retry prices</button>}

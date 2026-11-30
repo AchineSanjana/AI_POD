@@ -46,7 +46,7 @@ export default function Navbar() {
               <Link to="/features"     className="btn btn-ghost">Features</Link>
               <Link to="/how-it-works" className="btn btn-ghost">How it works</Link>
               <Link to="/signin" className="btn btn-secondary btn-sm">Sign In</Link>
-              <Link to="/signup" className="btn btn-primary btn-sm">Get Started</Link>
+              <a href="/#pricing" className="btn btn-primary btn-sm">View Plans</a>
             </>
           ) : (
             <>
@@ -76,7 +76,7 @@ export default function Navbar() {
               <Link to="/features" onClick={() => setOpen(false)} className="btn btn-ghost w-full">Features</Link>
               <Link to="/how-it-works" onClick={() => setOpen(false)} className="btn btn-ghost w-full">How It Works</Link>
               <Link to="/signin" onClick={() => setOpen(false)} className="btn btn-secondary w-full">Sign In</Link>
-              <Link to="/signup" onClick={() => setOpen(false)} className="btn btn-primary w-full">Get Started</Link>
+              <a href="/#pricing" onClick={() => setOpen(false)} className="btn btn-primary w-full">View Plans</a>
             </>
           ) : (
             <>

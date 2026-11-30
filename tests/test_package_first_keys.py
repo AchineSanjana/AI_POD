@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from src.accounts import service
-from src.api.auth import require_package_for_account_key
+from src.api.auth import require_package_for_account_key, require_package_for_training, get_tenant_for_admin_action
 from src.api.app import app
 from src.monetization import access
 
@@ -46,6 +46,28 @@ def test_existing_account_key_is_inactive_without_paddle_plan(monkeypatch):
     with pytest.raises(Exception) as error:
         require_package_for_account_key("company_one")
     assert error.value.status_code == 403
+
+
+def test_training_requires_verified_plan_for_account_even_with_session(monkeypatch):
+    monkeypatch.setenv("BILLING_PACKAGE_FIRST_KEYS", "true")
+    monkeypatch.setattr("src.accounts.storage.get_account_by_tenant_id", lambda *a, **k: ("acc_one", {}))
+    checks = []
+    monkeypatch.setattr("src.monetization.access.paid_plan_allowed", lambda tenant, refresh=False: checks.append((tenant, refresh)) or False)
+    app.dependency_overrides[get_tenant_for_admin_action] = lambda: "company_one"
+    try:
+        with TestClient(app) as client:
+            response = client.post("/v1/onboard/train", json={})
+        assert response.status_code == 403
+        assert "plan" in response.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.clear()
+    assert checks == [("company_one", True)]
+
+
+def test_training_keeps_demo_tenants_available(monkeypatch):
+    monkeypatch.setenv("BILLING_PACKAGE_FIRST_KEYS", "true")
+    monkeypatch.setattr("src.accounts.storage.get_account_by_tenant_id", lambda *a, **k: None)
+    require_package_for_training("telco_default")
 
 
 def test_paddle_trial_and_scheduled_cancellation_keep_access_until_canceled(monkeypatch):

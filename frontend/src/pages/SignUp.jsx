@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { signup } from '../api/client';
 import { Zap, Building2, Mail, Lock, Eye, EyeOff, ArrowRight, CheckCircle2 } from 'lucide-react';
 
@@ -20,6 +20,10 @@ function pwStrength(pw) {
 
 export default function SignUp() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const chosenPlan = ['starter', 'growth', 'scale'].includes(searchParams.get('plan')) ? searchParams.get('plan') : null;
+  const chosenInterval = searchParams.get('interval') === 'year' ? 'year' : 'month';
+  const planQuery = chosenPlan ? `?plan=${chosenPlan}&interval=${chosenInterval}` : '';
 
   const [form, setForm] = useState({ company_name:'', email:'', password:'', confirm:'', industry:'' });
   const [showPw, setShowPw] = useState(false);
@@ -46,7 +50,7 @@ export default function SignUp() {
       localStorage.removeItem('aipod_pk');
       if (data.private_key) localStorage.setItem('aipod_sk', data.private_key);
       if (data.public_key) localStorage.setItem('aipod_pk', data.public_key);
-      navigate('/verify-email', {
+      navigate(`/verify-email${planQuery}`, {
         state: {
           email: form.email,
           email_dispatched: data.email_dispatched,
@@ -75,7 +79,7 @@ export default function SignUp() {
             <span style={{ fontFamily:'Outfit', fontWeight:800, fontSize:24 }}>AI<span className="gradient-text">_POD</span></span>
           </Link>
           <h2 style={{ marginBottom: 8 }}>Create your account</h2>
-          <p style={{ fontSize: 14 }}>Start recommending in minutes — no ML expertise needed.</p>
+          <p style={{ fontSize: 14 }}>Create your account to start your selected plan and its seven day trial.</p>
         </div>
 
         {/* Card */}
@@ -159,7 +163,7 @@ export default function SignUp() {
 
           <div className="divider-text mt-6">already have an account</div>
 
-          <Link to="/signin" className="btn btn-secondary w-full" style={{ display:'flex', justifyContent:'center' }}>
+          <Link to={`/signin${planQuery}`} className="btn btn-secondary w-full" style={{ display:'flex', justifyContent:'center' }}>
             Sign In
           </Link>
         </div>

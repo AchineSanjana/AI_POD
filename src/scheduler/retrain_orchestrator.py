@@ -24,6 +24,8 @@ from src.api.onboarding import (
     _save_training_status,
     _start_background_training,
 )
+from src.api.auth import require_package_for_training
+from fastapi import HTTPException
 from src.scheduler.readiness_checker import discover_all_tenants, is_tenant_untrained
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
@@ -69,6 +71,17 @@ def run_scheduled_retraining(
     spawned_threads: list[threading.Thread] = []
 
     for tenant_id in all_tenants:
+        try:
+            require_package_for_training(tenant_id)
+        except HTTPException:
+            skipped_other_count += 1
+            tenant_summaries.append({
+                "tenant_id": tenant_id, "tenant_type": "billing_inactive",
+                "action": "skipped", "status": "skipped",
+                "reason": "A Paddle plan is required for training.",
+                "message": "Scheduled training skipped until the subscription grants access.",
+            })
+            continue
         current_status_data = _load_training_status(tenant_id, storage=storage)
         curr_status = current_status_data.get("status") if current_status_data else None
         active_thread = _ACTIVE_TRAINING_THREADS.get(tenant_id)

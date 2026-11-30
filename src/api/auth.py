@@ -62,6 +62,18 @@ def require_package_for_account_key(tenant_id: str) -> None:
         raise HTTPException(status_code=403, detail="A selected, active Paddle plan is required for API access")
 
 
+def require_package_for_training(tenant_id: str) -> None:
+    """Prevent account-owned training until Paddle confirms a usable plan."""
+    if os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() not in {"1", "true", "yes"}:
+        return
+    from src.accounts.storage import get_account_by_tenant_id
+    if tenant_id == "admin" or get_account_by_tenant_id(tenant_id) is None:
+        return
+    from src.monetization.access import paid_plan_allowed
+    if not paid_plan_allowed(tenant_id, refresh=True):
+        raise HTTPException(status_code=403, detail="Choose a Paddle plan before training a dataset")
+
+
 def is_request_allowed_for_key(key_type: str, method: str, path: str) -> bool:
     """Check whether an HTTP request (method + path) is permitted for a given key type.
 

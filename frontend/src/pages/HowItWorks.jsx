@@ -145,9 +145,9 @@ export default function HowItWorks() {
           </RevealDiv>
           <RevealDiv delay={300}>
             <div style={{ display: 'flex', gap: 14, justifyContent: 'center', flexWrap: 'wrap' }}>
-              <Link to="/signup" className="btn btn-primary btn-lg">
-                Try It Free <ArrowRight size={17} />
-              </Link>
+              <a href="/#pricing" className="btn btn-primary btn-lg">
+                View Plans <ArrowRight size={17} />
+              </a>
               <Link to="/features" className="btn btn-secondary btn-lg">
                 See All Features
               </Link>
@@ -344,9 +344,9 @@ export default function HowItWorks() {
                   Upload your dataset and watch the full pipeline run — from profiling to live recommendations.
                 </p>
                 <div style={{ display: 'flex', gap: 14, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <Link to="/signup" className="btn btn-primary btn-lg">
-                    Start for Free <ArrowRight size={17} />
-                  </Link>
+                  <a href="/#pricing" className="btn btn-primary btn-lg">
+                    Choose a Plan <ArrowRight size={17} />
+                  </a>
                   <Link to="/features" className="btn btn-secondary btn-lg">
                     See All Features
                   </Link>
@@ -367,7 +367,7 @@ export default function HowItWorks() {
           <div style={{ display: 'flex', gap: 20, fontSize: 13, color: 'var(--text-muted)' }}>
             <Link to="/">Home</Link>
             <Link to="/features">Features</Link>
-            <Link to="/signup">Get Started</Link>
+            <a href="/#pricing">View Plans</a>
             <Link to="/signin">Sign In</Link>
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>© 2026 AI_POD</div>

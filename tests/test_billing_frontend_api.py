@@ -16,6 +16,19 @@ def test_billing_requires_login():
         assert client.post("/v1/billing/plan-change", json={"plan_code": "growth"}).status_code == 401
 
 
+def test_public_catalog_needs_no_login_and_excludes_private_fields(monkeypatch):
+    monkeypatch.setattr("src.api.billing.get_paddle_catalog", lambda: {
+        "environment": "sandbox", "client_token": "test_browser_token", "tiers": [],
+        "api_key": "server-only", "internal_token": "server-only",
+    })
+    with TestClient(app) as client:
+        result = client.get("/v1/billing/public-catalog", headers={"x-vercel-ip-country": "GB"})
+    assert result.status_code == 200
+    assert result.json() == {
+        "environment": "sandbox", "client_token": "test_browser_token", "tiers": [], "country_code": "GB",
+    }
+
+
 def test_checkout_and_portal_use_authenticated_tenant(monkeypatch):
     seen = []
     app.dependency_overrides[get_current_account] = lambda: {

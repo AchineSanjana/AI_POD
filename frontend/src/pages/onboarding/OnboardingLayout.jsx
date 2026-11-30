@@ -1,8 +1,9 @@
-import { Outlet, useLocation } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { Zap, Check } from 'lucide-react';
 import UnverifiedBanner from '../../components/UnverifiedBanner';
 import AccountPlanIdentity from '../../components/AccountPlanIdentity';
+import { useAuth } from '../../context/AuthContext';
 
 const STEPS = [
   { path: '/onboarding/upload',   label: 'Upload',   num: 1 },
@@ -13,8 +14,17 @@ const STEPS = [
 ];
 
 export default function OnboardingLayout() {
+  const { user, loading, planState } = useAuth();
   const location = useLocation();
   const current  = STEPS.findIndex(s => location.pathname === s.path);
+
+  if (loading || (user?.billing_required && planState.loading)) {
+    return <div className="billing-loading" style={{ padding: 48 }}>Checking your plan…</div>;
+  }
+  if (!user) return <Navigate to="/signin" replace />;
+  if (user.billing_required && (!['active', 'trialing'].includes(planState.status?.status) || planState.status?.plan_code === 'trial')) {
+    return <Navigate to="/dashboard/plans" replace />;
+  }
 
   return (
     <div style={{ minHeight:'100vh', display:'flex', flexDirection:'column' }}>

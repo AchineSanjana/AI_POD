@@ -8,6 +8,8 @@ export default function SignIn() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const chosenPlan = ['starter', 'growth', 'scale'].includes(searchParams.get('plan')) ? searchParams.get('plan') : null;
+  const planQuery = chosenPlan ? `?plan=${chosenPlan}&interval=${searchParams.get('interval') === 'year' ? 'year' : 'month'}` : '';
   const { login: authLogin } = useAuth();
 
   const initialEmail = location.state?.email || searchParams.get('email') || '';
@@ -51,7 +53,7 @@ export default function SignIn() {
         if (me?.billing_required) {
           const packageStatus = await getBillingStatus().catch(() => null);
           if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
-            navigate('/dashboard/plans');
+            navigate(`/dashboard/plans${planQuery}`);
             return;
           }
         }
@@ -77,7 +79,7 @@ export default function SignIn() {
         } catch (resendErr) {
           console.warn('Auto-resend notification:', resendErr);
         }
-        navigate('/verify-email', {
+        navigate(`/verify-email${planQuery}`, {
           state: {
             email: form.email,
             autoResent: true,
@@ -116,7 +118,7 @@ export default function SignIn() {
         if (me?.billing_required) {
           const packageStatus = await getBillingStatus().catch(() => null);
           if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
-            navigate('/dashboard/plans');
+            navigate(`/dashboard/plans${planQuery}`);
             return;
           }
         }
@@ -211,7 +213,7 @@ export default function SignIn() {
           {!mfaTicket && (
             <>
               <div className="divider-text mt-6">don't have an account</div>
-              <Link to="/signup" className="btn btn-secondary w-full" style={{ display:'flex', justifyContent:'center' }}>Create Account</Link>
+              <a href="/#pricing" className="btn btn-secondary w-full" style={{ display:'flex', justifyContent:'center' }}>View Plans</a>
             </>
           )}
         </div>
