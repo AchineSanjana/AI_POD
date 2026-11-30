@@ -1576,6 +1576,27 @@
       publicKey: sanitizeTelcoKey(localStorage.getItem('telco_api_key')),
     };
 
+    async function restoreSavedOfferKey() {
+      // A fresh browser has no localStorage key. Reuse only the public key that
+      // this same local demo server already saved through its Settings drawer.
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.has('publicKey') || urlParams.has('apiKey')) return;
+      if (CONFIG.publicKey !== 'pk-telco-xxxx' || CONFIG.baseUrl !== window.location.origin) return;
+      try {
+        const response = await fetch('/v1/demo/saved-config?demo=telco');
+        if (!response.ok) return;
+        const saved = await response.json();
+        const publicKey = sanitizeTelcoKey(saved.public_key);
+        if (CONFIG.publicKey === 'pk-telco-xxxx' && publicKey !== 'pk-telco-xxxx') {
+          CONFIG.publicKey = publicKey;
+          localStorage.setItem('telco_api_key', publicKey);
+          document.getElementById('inputPublicKey').value = publicKey;
+        }
+      } catch (error) {
+        // Settings remains available when no saved demo key exists.
+      }
+    }
+
     // Auto-detect live server, saved localStorage, or query parameters for seamless live execution
     (function initLocalConfig() {
       try {
@@ -2005,18 +2026,23 @@
       try {
         window.AIPod.init({ baseUrl: CONFIG.baseUrl, apiKey: CONFIG.publicKey, currency: 'LKR', locale: 'en-LK' });
         window.AIPod.identify(customerId);
-        const offers = await window.AIPod.getOffers(customerId, { topN: 3 });
+        const response = await fetch(`${CONFIG.baseUrl}/v1/recommendations/offers?customer_id=${encodeURIComponent(customerId)}&top_n=3`, {
+          headers: { 'X-API-Key': CONFIG.publicKey }
+        });
+        if (!response.ok) throw new Error(`Offer request failed (${response.status})`);
+        const payload = await response.json();
+        const offers = Array.isArray(payload.recommendations) ? payload.recommendations : [];
         if (version !== offerRequestVersion || document.getElementById('subscriberSelect').value !== customerId) return;
-        currentOfferRecId = offers.rec_id;
+        currentOfferRecId = payload.rec_id || null;
         selectedOffers = new Map(offers.map(offer => [String(offer.product_id), offer]));
         renderRecommendations();
         renderStaticCatalog();
         status.textContent = offers.length
-          ? `${offers.length} ${offers.fallback ? 'popular' : 'relevant'} deal${offers.length === 1 ? '' : 's'} highlighted on product cards. Product clicks update this selection.`
+          ? `${offers.length} ${payload.fallback ? 'popular' : 'relevant'} deal${offers.length === 1 ? '' : 's'} highlighted for subscriber ${customerId}. Product clicks update this selection.`
           : 'Browse the catalog. No active deals match this subscriber right now.';
       } catch (error) {
         if (version !== offerRequestVersion) return;
-        status.textContent = 'Could not load personalized deals. Check the public key and API connection.';
+        status.textContent = `${error.message}. Check the public key and account plan in Settings.`;
       }
     }
 
@@ -2389,22 +2415,25 @@
       document.getElementById('catalogGrid').addEventListener('click', event => handleProductGridClick(event, 'organic'));
       renderStaticCatalog();
       renderSimilarPlanTabs();
-      loadSdkDynamically(CONFIG.baseUrl, CONFIG.publicKey, () => {
-        loadPublicCatalog();
-        loadSubscriberRecommendations(subscriberSelect.value);
-        loadSubscriberOffers(subscriberSelect.value);
-        loadSimilarServices(currentSelectedPlanId);
-      }, (errMsg) => {
-        const grid = document.getElementById('recommendationsGrid');
-        const engineDot = document.getElementById('engineStatusDot');
-        const engineText = document.getElementById('engineStatusText');
-        grid.innerHTML = `
-          <div style="grid-column: 1 / -1; text-align: center; padding: 40px; background:#fff; border-radius:12px; border:1px solid var(--border);">
-            <p style="color:var(--telco-red); font-weight:600;">${errMsg}</p>
-          </div>
-        `;
-        if (engineDot) engineDot.className = 'status-dot error';
-        if (engineText) engineText.textContent = `Error: ${errMsg}`;
+      restoreSavedOfferKey().then(() => {
+        updateConnectionBannerState();
+        loadSdkDynamically(CONFIG.baseUrl, CONFIG.publicKey, () => {
+          loadPublicCatalog();
+          loadSubscriberRecommendations(subscriberSelect.value);
+          loadSubscriberOffers(subscriberSelect.value);
+          loadSimilarServices(currentSelectedPlanId);
+        }, (errMsg) => {
+          const grid = document.getElementById('recommendationsGrid');
+          const engineDot = document.getElementById('engineStatusDot');
+          const engineText = document.getElementById('engineStatusText');
+          grid.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 40px; background:#fff; border-radius:12px; border:1px solid var(--border);">
+              <p style="color:var(--telco-red); font-weight:600;">${errMsg}</p>
+            </div>
+          `;
+          if (engineDot) engineDot.className = 'status-dot error';
+          if (engineText) engineText.textContent = `Error: ${errMsg}`;
+        });
       });
     });
   </script>
