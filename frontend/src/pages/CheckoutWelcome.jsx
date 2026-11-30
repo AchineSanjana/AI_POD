@@ -20,6 +20,7 @@ export default function CheckoutWelcome() {
       try {
         const result = await getBillingStatus();
         if (cancelled) return;
+        setError('');
         if (['active', 'trialing'].includes(result.status) && !result.stale) {
           refreshPlan().catch(() => {});
           setPlan(result);
@@ -30,8 +31,10 @@ export default function CheckoutWelcome() {
         if (!cancelled) setError(caught.message || 'Could not check your subscription yet.');
       }
       attempts += 1;
-      if (attempts < 10 && !cancelled) timer = window.setTimeout(check, 3000);
-      else if (!cancelled) setChecking(false);
+      if (!cancelled) {
+        if (attempts >= 10) setChecking(false);
+        timer = window.setTimeout(check, attempts < 10 ? 3000 : 10000);
+      }
     }
     check();
     return () => { cancelled = true; window.clearTimeout(timer); };
@@ -48,7 +51,7 @@ export default function CheckoutWelcome() {
           ? `Paddle confirmed your ${plan.plan_code === 'growth' ? 'Pro' : plan.plan_code === 'scale' ? 'Advanced' : 'Starter'} ${plan.status === 'trialing' ? 'trial' : 'subscription'}.`
           : error || (checking
             ? 'Paddle sends a signed confirmation to the server. Your plan will appear here when it arrives.'
-            : 'Confirmation is delayed. Check again in a moment. Please do not complete another checkout while this payment is being confirmed.')}
+            : 'Confirmation is taking longer than expected. This page will keep checking automatically. Please do not complete another checkout while the payment is being confirmed.')}
       </p>
       {plan ? <Link className="btn btn-primary" to="/dashboard/keys">Claim your API keys</Link>
         : <button className="btn btn-primary" type="button" disabled={checking}
