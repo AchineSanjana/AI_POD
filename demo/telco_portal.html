@@ -2143,6 +2143,7 @@
           product_id: pid,
           top_n: 4,
           same_category: sameCat,
+          demo_catalog: 'telco',
           containerId: 'similarPlansContainer',
           template: function(it, recId) {
             const itemPid = it.product_id;
@@ -2181,6 +2182,12 @@
             if (data && data.rec_id) {
               currentSimilarRecId = data.rec_id;
             }
+            const badge = document.getElementById('similarBadge');
+            if (badge) {
+              badge.textContent = data && data.catalog_source === 'telco_sample'
+                ? '⚡ AI Similarity Engine · Sample Telco catalogue'
+                : '⚡ AI Similarity Engine';
+            }
           },
           onProductClick: function(item, e) {
             const itemPid = item.product_id || item.id;
@@ -2207,6 +2214,7 @@
           product_id: pid,
           max_items: 4,
           same_category: sameCat,
+          demo_catalog: 'telco',
           containerId: 'comparePlansContainer',
           onRender: function(data) {
             // Compare table rendered

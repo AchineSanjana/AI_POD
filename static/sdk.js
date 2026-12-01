@@ -289,7 +289,8 @@
           if (p.onError) p.onError(new Error(tenantKey ? 'product_id required' : 'API key missing'));
           return Promise.resolve({ product_id: pid, similar_products: [], total: 0 });
         }
-        return apiFetch('/v1/recommendations/similar/' + encodeURIComponent(pid) + '?top_n=' + encodeURIComponent(p.top_n || p.topN || 5) + '&same_category=' + Boolean(p.same_category))
+        var demoCatalog = p.demo_catalog === 'telco' ? '&demo_catalog=telco' : '';
+        return apiFetch('/v1/recommendations/similar/' + encodeURIComponent(pid) + '?top_n=' + encodeURIComponent(p.top_n || p.topN || 5) + '&same_category=' + Boolean(p.same_category) + demoCatalog)
           .then(function(d) {
             if (cId) AIPod._renderSimilarCards(cId, d, p);
             if (p.onRender) p.onRender(d);
@@ -360,7 +361,7 @@
           if (p.onError) p.onError(new Error('product_id and containerId required'));
           return Promise.resolve(null);
         }
-        return AIPod.getSimilar({ product_id: pid, top_n: p.max_items || p.maxItems || 3, same_category: p.same_category })
+        return AIPod.getSimilar({ product_id: pid, top_n: p.max_items || p.maxItems || 3, same_category: p.same_category, demo_catalog: p.demo_catalog })
           .then(function(d) {
             if (!d || !d.target) {
               if (p.onError) p.onError(new Error('Target not found'));
