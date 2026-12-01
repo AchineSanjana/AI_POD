@@ -267,6 +267,15 @@ export default function Catalog() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <a
+            className="btn btn-secondary btn-sm"
+            href="/telco"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Preview this account's products and personalized promotions in the demo storefront"
+          >
+            <Eye size={15} /> Open Telco Demo
+          </a>
           <button
             className="btn btn-secondary btn-sm"
             onClick={() => setHistoryOpen(true)}

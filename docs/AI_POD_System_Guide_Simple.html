@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI_POD — How the system works</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; color: #172235; font-family: Arial, Helvetica, sans-serif; background: #e8edf4; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { width: 210mm; height: 297mm; padding: 19mm 18mm 16mm; margin: 0 auto 12px; background: #fff; position: relative; overflow: hidden; page-break-after: always; break-after: page; }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #dce4ee; padding-bottom: 8px; margin-bottom: 17px; font-size: 9px; font-weight: bold; letter-spacing: 1.5px; color: #60738e; text-transform: uppercase; }
+  .brand { color: #174bb2; font-size: 12px; letter-spacing: 1px; }
+  .footer { position: absolute; bottom: 12mm; left: 18mm; right: 18mm; padding-top: 8px; border-top: 1px solid #dce4ee; display: flex; justify-content: space-between; font-size: 9px; color: #718097; }
+  h1 { font-size: 31px; line-height: 1.13; margin: 0 0 11px; color: #11264d; letter-spacing: -.6px; }
+  h2 { font-size: 22px; line-height: 1.2; margin: 0 0 10px; color: #11264d; letter-spacing: -.25px; }
+  h3 { font-size: 13px; margin: 0 0 6px; color: #173b7d; }
+  p { font-size: 11px; line-height: 1.52; margin: 0 0 10px; }
+  .lead { font-size: 13px; line-height: 1.5; color: #52637b; margin-bottom: 17px; }
+  .eyebrow { font-size: 9px; color: #1261b0; font-weight: bold; letter-spacing: 1.6px; text-transform: uppercase; margin-bottom: 8px; }
+  .card { border: 1px solid #dce6f3; border-radius: 11px; padding: 12px 13px; background: #fff; }
+  .soft { background: #f4f8fe; border-color: #dceafb; }
+  .blue { background: #e9f2ff; border-color: #c7dcfb; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+  .grid2 p, .grid3 p, .card p { margin-bottom: 0; }
+  .small { font-size: 10px; line-height: 1.47; }
+  .muted { color: #596a80; }
+  .section { margin-top: 17px; }
+  .section-title { font-size: 10px; color: #6a7f9e; text-transform: uppercase; font-weight: bold; letter-spacing: 1.4px; margin: 0 0 9px; }
+  .step { display: grid; grid-template-columns: 24px 1fr; gap: 9px; margin: 0 0 11px; }
+  .num { width: 23px; height: 23px; border-radius: 7px; color: #fff; background: #2766bd; font-size: 11px; font-weight: bold; display: flex; align-items: center; justify-content: center; }
+  .step strong { color: #173b7d; font-size: 11px; }
+  .step p { margin: 2px 0 0; font-size: 10px; }
+  .rule { height: 1px; background: #e2e8f1; margin: 14px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 10px; line-height: 1.38; }
+  th { text-align: left; background: #eaf2fc; color: #173b7d; padding: 8px 8px; font-size: 9px; text-transform: uppercase; letter-spacing: .6px; }
+  td { border-bottom: 1px solid #e5ebf3; padding: 8px 8px; vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  .pill { display: inline-block; border-radius: 100px; background: #e6f0ff; color: #1f55a1; font-size: 9px; font-weight: bold; padding: 4px 8px; }
+  .callout { background: #0e2a56; color: #fff; padding: 14px 16px; border-radius: 12px; }
+  .callout h3 { color: #fff; }
+  .callout p { color: #dceaff; }
+  .flow { display: flex; gap: 4px; align-items: stretch; margin: 13px 0 16px; }
+  .flow div { flex: 1; text-align: center; padding: 11px 5px; border-radius: 9px; background: #eaf2fd; color: #204c8b; font-size: 10px; font-weight: bold; }
+  .flow span { display: flex; align-items: center; color: #7396c7; font-size: 16px; }
+  .cover { background: #0e2347; color: #fff; }
+  .cover::before { content: ""; position: absolute; width: 220mm; height: 220mm; border-radius: 50%; left: 80mm; top: -102mm; background: #153b77; }
+  .cover::after { content: ""; position: absolute; width: 155mm; height: 155mm; border: 1px solid #3774c4; border-radius: 50%; left: 121mm; top: 25mm; opacity: .8; }
+  .cover-inner { position: relative; z-index: 2; }
+  .cover .top { border-color: #446086; color: #acc8ee; }
+  .cover .brand { color: #fff; }
+  .cover .footer { border-color: #446086; color: #b9cbea; }
+  .cover .eyebrow { color: #8cc4ff; margin-top: 40mm; }
+  .cover h1 { color: #fff; font-size: 43px; max-width: 155mm; line-height: 1.08; margin-bottom: 15px; }
+  .cover .lead { color: #d6e7ff; max-width: 145mm; font-size: 15px; }
+  .cover-flow { display: flex; gap: 8px; margin-top: 30mm; }
+  .cover-flow div { border: 1px solid #5478ac; border-radius: 10px; width: 25%; padding: 12px 9px; min-height: 62px; color: #eaf3ff; font-size: 11px; line-height: 1.4; }
+  .cover-flow strong { display: block; color: #90c8ff; margin-bottom: 4px; }
+  code { font-family: Consolas, 'Courier New', monospace; color: #194d92; font-size: 9px; overflow-wrap: anywhere; }
+  ul { margin: 4px 0 0; padding-left: 17px; }
+  li { font-size: 10px; line-height: 1.5; margin: 0 0 4px; }
+  @media screen { .page { box-shadow: 0 7px 30px #1c365226; } }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="cover-inner">
+    <div class="top"><span class="brand">AI_POD</span><span>System guide · December 2026</span></div>
+    <div class="eyebrow">A plain-English walkthrough</div>
+    <h1>How the AI_POD system works</h1>
+    <p class="lead">From creating a company account and choosing a plan to training a recommendation model, showing products on a website, and measuring what customers do.</p>
+    <div class="cover-flow">
+      <div><strong>01 / Set up</strong>Company signs up and activates a plan.</div>
+      <div><strong>02 / Learn</strong>Upload data and train the model.</div>
+      <div><strong>03 / Recommend</strong>Show useful products and offers.</div>
+      <div><strong>04 / Improve</strong>Track actions and review analytics.</div>
+    </div>
+  </div>
+  <div class="footer"><span>Based on the current repository, main branch</span><span>01 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>01 · The big picture</span></div>
+  <div class="eyebrow">What this system is for</div>
+  <h2>One recommendation engine for many companies</h2>
+  <p class="lead">A company connects its product catalog and customer activity. AI_POD learns from that data and returns products that may interest each shopper.</p>
+  <div class="flow"><div>Company data</div><span>›</span><div>AI_POD model</div><span>›</span><div>Company website</div><span>›</span><div>Customer action</div><span>›</span><div>Analytics</div></div>
+  <div class="grid2">
+    <div class="card soft"><h3>The company user</h3><p class="small">Signs in to the dashboard, uploads data, manages products and offers, gets API keys, and sees plan and analytics information.</p></div>
+    <div class="card soft"><h3>The shopper</h3><p class="small">Visits the company website, sees product suggestions, clicks, adds items to the cart, or buys. The shopper does not use the AI_POD dashboard.</p></div>
+  </div>
+  <div class="section"><div class="section-title">The main parts</div>
+    <table><tr><th>Part</th><th>What it does</th></tr>
+    <tr><td><strong>React frontend</strong></td><td>Signup, onboarding, catalog, analytics, billing, and settings screens.</td></tr>
+    <tr><td><strong>FastAPI engine</strong></td><td>Accepts data and events, trains models, and answers recommendation requests.</td></tr>
+    <tr><td><strong>Billing service + Paddle</strong></td><td>Handles sandbox checkout, subscriptions, trials, webhooks, and plan access.</td></tr>
+    <tr><td><strong>Storage</strong></td><td>Keeps account files, uploaded and processed data, trained models, activity logs, and billing records.</td></tr></table>
+  </div>
+  <div class="section card blue"><h3>What “multi-tenant” means</h3><p class="small">Each company has its own tenant ID. Its data, model, API keys, and plan are linked to that company, so one company’s recommendations do not use another company’s data.</p></div>
+  <div class="footer"><span>System overview</span><span>02 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>02 · Company journey</span></div>
+  <div class="eyebrow">From visitor to working integration</div>
+  <h2>What a new company does</h2>
+  <p class="lead">The payment step comes before the company can use training, the dashboard, and API keys. A trialing plan grants access while its trial is active.</p>
+  <div class="step"><div class="num">1</div><div><strong>Choose a plan and create an account</strong><p>The visitor compares Starter, Pro, and Advanced, selects monthly or yearly billing, signs up, verifies email, and signs in.</p></div></div>
+  <div class="step"><div class="num">2</div><div><strong>Complete Paddle sandbox checkout</strong><p>Paddle collects the test payment details. The server waits for Paddle’s signed confirmation before granting plan access.</p></div></div>
+  <div class="step"><div class="num">3</div><div><strong>Finish the five onboarding screens</strong><p>The existing workflow opens after activation. It is the same dataset setup journey the team already built.</p></div></div>
+  <div class="card soft">
+    <div class="grid2">
+      <div><span class="pill">Upload</span><p class="small" style="margin-top:5px">Add a company dataset.</p></div>
+      <div><span class="pill">Schema</span><p class="small" style="margin-top:5px">Map source columns to AI_POD fields.</p></div>
+      <div><span class="pill">Confirm</span><p class="small" style="margin-top:5px">Check the prepared data.</p></div>
+      <div><span class="pill">Training</span><p class="small" style="margin-top:5px">Build and compare candidate models.</p></div>
+      <div><span class="pill">Integrate</span><p class="small" style="margin-top:5px">Use keys and sample code to connect the website.</p></div>
+    </div>
+  </div>
+  <div class="section grid2">
+    <div class="card"><h3>What data is needed?</h3><p class="small">A product list, customer IDs, and product interactions such as views or purchases. Existing CSV columns can be mapped in onboarding.</p></div>
+    <div class="card"><h3>What happens later?</h3><p class="small">The company can keep its catalog current and send new shopper actions. Live actions can affect the next recommendation; later training updates the stored model.</p></div>
+  </div>
+  <div class="footer"><span>Account and onboarding</span><span>03 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>03 · Recommendation engine</span></div>
+  <div class="eyebrow">How the “AI” part works</div>
+  <h2>Learn from past behavior, then adjust to new behavior</h2>
+  <p class="lead">AI_POD prepares three standard tables: customers, products, and interactions. An interaction connects a customer to a product and an action.</p>
+  <div class="section-title">During training, it compares four approaches</div>
+  <div class="grid2">
+    <div class="card"><h3>Content-based</h3><p class="small">Finds products similar to products the customer liked, using product information.</p></div>
+    <div class="card"><h3>Collaborative filtering</h3><p class="small">Looks for patterns among customers with similar behavior.</p></div>
+    <div class="card"><h3>Dynamic hybrid</h3><p class="small">Combines more than one recommendation signal.</p></div>
+    <div class="card"><h3>Learned ranking</h3><p class="small">Learns how to order candidate products from training examples.</p></div>
+  </div>
+  <div class="section card blue"><h3>How it chooses a model</h3><p class="small">The training pipeline checks how well each method ranks relevant products on held-out interactions. It records measures such as NDCG@5, Precision@5, and Recall@5, chooses the best NDCG@5 result, then saves the final model for that company.</p></div>
+  <div class="section-title section">When a customer visits the website</div>
+  <div class="step"><div class="num">1</div><div><strong>Request</strong><p>The website asks for recommendations using the company’s public key and a stable, non-identifying customer ID.</p></div></div>
+  <div class="step"><div class="num">2</div><div><strong>Rank</strong><p>The engine scores products, checks current catalog rules, and can adjust the order using recent views, clicks, cart actions, and purchases.</p></div></div>
+  <div class="step"><div class="num">3</div><div><strong>Return</strong><p>The website receives products to display. If customer history or a trained model is missing, the engine can use a fallback ranking.</p></div></div>
+  <div class="footer"><span>Model training and serving</span><span>04 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>04 · Website integration</span></div>
+  <div class="eyebrow">What visitors actually see</div>
+  <h2>Products and offers inside the company’s own site</h2>
+  <p class="lead">AI_POD returns recommendations; the company website decides where and how to show them. The telco storefront in this repository is a local demonstration.</p>
+  <div class="grid2">
+    <div class="card soft"><h3>Personalized products</h3><p class="small">Items selected for a particular customer from historical and recent behavior.</p></div>
+    <div class="card soft"><h3>Similar products</h3><p class="small">Alternatives related to a product the shopper is viewing.</p></div>
+    <div class="card soft"><h3>Personalized offers</h3><p class="small">Valid promotions are ranked for the shopper. Expired, future, archived, and out-of-stock offers are excluded under the configured rules.</p></div>
+    <div class="card soft"><h3>Live activity</h3><p class="small">A new click or view can influence the next response without retraining the full model on every action.</p></div>
+  </div>
+  <div class="section"><div class="section-title">The connection needs</div>
+    <table><tr><th>Item</th><th>Plain-English meaning</th></tr>
+    <tr><td><strong>Public API key</strong></td><td>Used by approved browser calls for recommendations and event tracking.</td></tr>
+    <tr><td><strong>Private API key</strong></td><td>Kept on the company backend for privileged server actions. Never put it in website JavaScript.</td></tr>
+    <tr><td><strong>Stable IDs</strong></td><td>The same product and customer IDs must be used in uploaded data and live website events.</td></tr>
+    <tr><td><strong>Events</strong></td><td>Send <code>view</code>, <code>click</code>, <code>add_to_cart</code>, and <code>purchase</code> when they really happen.</td></tr></table>
+  </div>
+  <div class="section callout"><h3>Important boundary</h3><p class="small">AI_POD can show an offer price and measure engagement. The store’s own checkout remains responsible for the final price and actual sale. Send a purchase event only after an order completes.</p></div>
+  <div class="footer"><span>Recommendations, offers, and tracking</span><span>05 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>05 · Dashboard</span></div>
+  <div class="eyebrow">What a company can manage</div>
+  <h2>The dashboard is the control room</h2>
+  <p class="lead">It helps the company manage the catalog and integration, see the model’s state, and understand what shoppers do after recommendations appear.</p>
+  <table><tr><th>Screen</th><th>Purpose</th></tr>
+    <tr><td><strong>Overview</strong></td><td>Quick summary of the company’s recommendation activity and setup.</td></tr>
+    <tr><td><strong>Catalogue</strong></td><td>Upload or edit products; manage active status, stock, images, prices, and offer dates. Catalog changes can affect visible results immediately; personalized model learning needs retraining.</td></tr>
+    <tr><td><strong>Recommendations</strong></td><td>Explore recommendation results through the available interface.</td></tr>
+    <tr><td><strong>API Keys</strong></td><td>Get the public and private keys after a plan is active or trialing.</td></tr>
+    <tr><td><strong>Model Status</strong></td><td>See training progress and the selected model.</td></tr>
+    <tr><td><strong>Analytics</strong></td><td>See recommendation and offer requests, clicks, cart actions, purchases, and click-through rate.</td></tr>
+    <tr><td><strong>Plans &amp; Billing</strong></td><td>View the current tier, change a plan, and open Paddle’s customer portal.</td></tr>
+    <tr><td><strong>Settings</strong></td><td>Manage account and related configuration.</td></tr></table>
+  <div class="section grid2">
+    <div class="card blue"><h3>What is an “event”?</h3><p class="small">An event is one recorded shopper action, such as a view or click. A purchase is an event only when the website reports a completed order.</p></div>
+    <div class="card blue"><h3>What is CTR?</h3><p class="small">Click-through rate compares clicks with shown or requested recommendations, using the dashboard’s matching rules. It helps show whether suggestions attract attention.</p></div>
+  </div>
+  <div class="footer"><span>Company screens and measurements</span><span>06 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>06 · Plans and payment</span></div>
+  <div class="eyebrow">Current Paddle sandbox setup</div>
+  <h2>Three plans, one entitlement check</h2>
+  <p class="lead">All three tiers have monthly and yearly prices and a seven-day sandbox trial. Paddle shows the visitor’s localized total at checkout, including applicable tax.</p>
+  <table><tr><th>Plan</th><th>USD catalog price</th><th>Responses / period</th><th>Events / period</th><th>Rate limit</th></tr>
+    <tr><td><strong>Starter</strong></td><td>$10/mo<br>$100/yr</td><td>100,000</td><td>1 million</td><td>120/min</td></tr>
+    <tr><td><strong>Pro</strong></td><td>$40/mo<br>$400/yr</td><td>1 million</td><td>10 million</td><td>600/min</td></tr>
+    <tr><td><strong>Advanced</strong></td><td>$120/mo<br>$1,200/yr</td><td>5 million</td><td>50 million</td><td>3,000/min</td></tr></table>
+  <p class="small muted" style="margin-top:8px">“Responses” are recommendation answers. “Events” are accepted shopper actions. The displayed price may vary by country and tax. Enterprise is outside this three-tier checkout.</p>
+  <div class="section-title section">How activation works</div>
+  <div class="flow"><div>Choose tier</div><span>›</span><div>Paddle checkout</div><span>›</span><div>Signed webhook</div><span>›</span><div>Plan access</div></div>
+  <div class="grid2">
+    <div class="card"><h3>Why wait for a webhook?</h3><p class="small">The browser returning from checkout is not proof of payment. The billing service verifies Paddle’s signed message, saves the subscription, and then the engine allows access.</p></div>
+    <div class="card"><h3>Changes and cancellation</h3><p class="small">The billing screen previews changes. A scheduled cancellation keeps access until the subscription actually ends. Paddle’s customer portal handles card and subscription self-service.</p></div>
+  </div>
+  <div class="section callout"><h3>Current environment</h3><p class="small">This guide describes the connected Paddle sandbox flow for testing. Sandbox card payments do not move real money. Production payment setup and deployment are separate decisions.</p></div>
+  <div class="footer"><span>Billing and access</span><span>07 / 08</span></div>
+</section>
+
+<section class="page">
+  <div class="top"><span class="brand">AI_POD</span><span>07 · Data and quick recap</span></div>
+  <div class="eyebrow">Where things live</div>
+  <h2>Files for recommendation data; Postgres for billing</h2>
+  <p class="lead">These are logical paths inside the project or containers. In the Docker sandbox setup, named volumes keep the file areas and PostgreSQL database between container restarts.</p>
+  <table><tr><th>Information</th><th>Location</th></tr>
+    <tr><td>Account details and API-key records</td><td><code>config/accounts.local.yaml</code>, <code>config/tenants_auth.local.yaml</code>, tenant config files</td></tr>
+    <tr><td>Uploaded company data</td><td><code>data/raw/{tenant_id}_raw.csv</code></td></tr>
+    <tr><td>Prepared customers, products, interactions</td><td><code>data/processed/{tenant_id}/</code></td></tr>
+    <tr><td>Trained recommendation model</td><td><code>models/{tenant_id}/final_model.joblib</code></td></tr>
+    <tr><td>Training progress and activity logs</td><td><code>status/{tenant_id}.json</code> and <code>data/telemetry/{tenant_id}/</code></td></tr>
+    <tr><td>Paddle customers, subscriptions, events, entitlements</td><td>PostgreSQL billing database; Docker volume <code>paddle_sandbox_db</code></td></tr></table>
+  <div class="section grid2">
+    <div class="card soft"><h3>Privacy and access</h3><p class="small">The website should send pseudonymous customer IDs, not names, emails, addresses, or card details to the recommendation API. Each company’s tenant ID separates its data and model. The private key stays on the server.</p></div>
+    <div class="card soft"><h3>Remember the loop</h3><p class="small">Choose plan → upload data → train → connect website → show suggestions → record actions → inspect analytics → improve the catalog and model.</p></div>
+  </div>
+  <div class="section card blue"><h3>Simple explanation to give another person</h3><p class="small">“AI_POD learns from a company’s products and customer actions. It recommends products and relevant offers on the company’s website. New customer actions help the next recommendations, while the dashboard shows activity. Paddle manages the plan and trial; the plan controls access to training and API keys.”</p></div>
+  <div class="footer"><span>Data locations and one-minute explanation</span><span>08 / 08</span></div>
+</section>
+
+</body>
+</html>
