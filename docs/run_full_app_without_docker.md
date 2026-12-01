@@ -2,6 +2,10 @@
 
 This guide is for a teammate who wants to test the React app, signup, Paddle **sandbox** checkout, plan access, and API keys on their own computer. Sandbox cards do not take real money.
 
+If Paddle.js will not load or checkout stays on confirmation, use
+[Paddle local checkout recovery](paddle_local_checkout_recovery.md). Each
+computer needs its own reachable webhook destination for full checkout tests.
+
 ## 1. Install the tools
 
 Install Git, Python 3.11, Node.js 24, PostgreSQL 16, and `cloudflared`. Make sure `python`, `npm`, and `psql` work in PowerShell. Ask the project owner for the Paddle sandbox values **privately**. Do not put keys, passwords, or signing secrets in WhatsApp or Git.

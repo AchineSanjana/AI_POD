@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { initializePaddle } from '@paddle/paddle-js';
 import { Check } from 'lucide-react';
 import { getPublicBillingCatalog } from '../api/client';
+import { paddleLoadErrorMessage } from '../utils/paddleLoadError';
 import { useAuth } from '../context/AuthContext';
 import '../pages/dashboard/Plans.css';
 
@@ -33,7 +34,7 @@ export default function PublicPlans() {
         if (items.some((item) => !totals[item.priceId])) throw new Error('Paddle did not return all prices.');
         if (active) { setCatalog(next); setPrices(totals); }
       } catch (err) {
-        if (active) setError(err.message || 'Could not load Paddle prices.');
+        if (active) setError(paddleLoadErrorMessage(err));
       }
     }
     load();
@@ -50,7 +51,9 @@ export default function PublicPlans() {
           <button type="button" className={interval === 'year' ? 'selected' : ''} onClick={() => setInterval('year')}>Yearly</button>
         </div>
       </div>
-      {error && <div className="billing-message" role="status">{error}</div>}
+      {error && <div className="billing-message" role="status">{error}
+        <button className="btn btn-secondary btn-sm" type="button" onClick={() => window.location.reload()}>Reload prices</button>
+      </div>}
       <div className="billing-grid">
         {!catalog && !error && <p className="billing-loading">Loading localized Paddle prices…</p>}
         {catalog?.tiers.map((tier) => <article className={`card billing-card ${tier.code === 'growth' ? 'billing-featured' : ''}`} key={tier.code}>
