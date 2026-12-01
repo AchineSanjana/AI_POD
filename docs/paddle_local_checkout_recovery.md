@@ -53,7 +53,9 @@ signing secret; each is part of that laptop's fulfillment setup.
    and its signing secret into `.env.paddle-machine.local`.
 4. Run `.\scripts\start_local_paddle_billing.ps1`. It now prefers the machine
    file, creates a fresh tunnel, verifies its public `/health` response, and
-   updates **this machine's** destination. The tunnel URL changes after a
+   updates **this machine's** destination. It keeps the gateway's existing
+   local port and asks Paddle to replay failed signed notifications for any
+   completed checkout still pending locally. The tunnel URL changes after a
    restart, so run the script before another checkout session.
 5. Run `check_local_paddle.ps1` again with `-EnvFile
    .env.paddle-machine.local` and the actual gateway port. The webhook line
@@ -70,6 +72,9 @@ Do **not** pay a second time while the first checkout's result is uncertain.
 Open **Paddle sandbox > Events > Notifications** and inspect the delivery for
 that transaction. A successful delivery to this laptop should return 2xx.
 If it failed because the tunnel was unavailable, correct the destination and
-use Paddle's retry or replay option for that notification. Then refresh the
-AI_POD status page. The webhook handler is idempotent, so a repeated delivery
-does not create a second subscription row.
+run `start_local_paddle_billing.ps1` again. The script requests a replay for
+failed `subscription.created` and `transaction.completed` notifications of
+completed checkouts. Then refresh the AI_POD status page. The webhook handler
+is idempotent, so a repeated delivery does not create a second subscription
+row. If the script reports no failed notification, inspect the delivery in
+Paddle Events > Notifications and check its status and destination.
