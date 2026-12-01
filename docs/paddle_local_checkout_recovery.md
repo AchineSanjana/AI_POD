@@ -52,7 +52,8 @@ signing secret; each is part of that laptop's fulfillment setup.
    `transaction.completed`. Use platform events. Put its new `ntfset_...` ID
    and its signing secret into `.env.paddle-machine.local`.
 4. Run `.\scripts\start_local_paddle_billing.ps1`. It now prefers the machine
-   file, creates a fresh tunnel, verifies its public `/health` response, and
+   file, reuses a healthy tunnel or creates a fresh one, verifies its public
+   `/health` response, and
    updates **this machine's** destination. It keeps the gateway's existing
    local port and asks Paddle to replay failed signed notifications for any
    completed checkout still pending locally. The tunnel URL changes after a

@@ -53,18 +53,29 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The additive billing schema could not be applied.' }
     docker compose --env-file $envName -f compose.paddle-sandbox.yml up -d --build billing engine gateway
     if ($LASTEXITCODE -ne 0) { throw 'The Paddle sandbox stack could not start. Check docker compose logs.' }
-    # Quick Tunnel URLs can expire while the container still reports "running".
-    # Start a new tunnel for each checkout testing session.
-    docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel up -d --force-recreate tunnel
-    if ($LASTEXITCODE -ne 0) { throw 'The local webhook tunnel could not start.' }
+    # A running Quick Tunnel can be healthy or expired. Keep a healthy one so
+    # rerunning this script does not interrupt a pending Paddle delivery.
     $tunnelUrl = $null
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    $tunnelLogs = docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel logs --no-color --tail 80 tunnel 2>&1
+    $urls = [regex]::Matches(($tunnelLogs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
+    if ($urls.Count -gt 0) {
+        $candidate = $urls[$urls.Count - 1].Value
+        try {
+            $health = Invoke-WebRequest -Uri "$candidate/health" -UseBasicParsing -TimeoutSec 8
+            if ($health.StatusCode -eq 200) { $tunnelUrl = $candidate }
+        } catch { }
+    }
+    if (-not $tunnelUrl) {
+        docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel up -d --no-deps --force-recreate tunnel
+        if ($LASTEXITCODE -ne 0) { throw 'The local webhook tunnel could not start.' }
+    }
+    for ($attempt = 0; -not $tunnelUrl -and $attempt -lt 60; $attempt++) {
         $tunnelLogs = docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel logs --no-color --tail 80 tunnel 2>&1
         $urls = [regex]::Matches(($tunnelLogs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
         if ($urls.Count -gt 0) {
             $candidate = $urls[$urls.Count - 1].Value
             try {
-                $health = Invoke-WebRequest -Uri "$candidate/health" -UseBasicParsing -TimeoutSec 5
+                $health = Invoke-WebRequest -Uri "$candidate/health" -UseBasicParsing -TimeoutSec 8
                 if ($health.StatusCode -eq 200) { $tunnelUrl = $candidate; break }
             } catch { }
         }
