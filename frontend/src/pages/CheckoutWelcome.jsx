@@ -28,8 +28,7 @@ export default function CheckoutWelcome() {
           if (cancelled) return;
           const onboarding = await onboardStatus().catch(() => null);
           if (cancelled) return;
-          const needsOnboarding = onboarding?.status === 'not_started' ||
-            (!onboarding?.has_model && !['complete', 'completed', 'active'].includes(onboarding?.status));
+          const needsOnboarding = !onboarding?.has_model;
           const route = needsOnboarding ? '/onboarding/upload' : '/dashboard';
           setNextRoute(route);
           setPlan(result);

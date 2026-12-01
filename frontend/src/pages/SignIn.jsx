@@ -60,10 +60,7 @@ export default function SignIn() {
         let targetRoute = '/dashboard';
         try {
           const statusRes = await onboardStatus();
-          if (
-            statusRes?.status === 'not_started' ||
-            (!statusRes?.has_model && !['complete', 'completed', 'active'].includes(statusRes?.status))
-          ) {
+          if (!statusRes?.has_model) {
             targetRoute = '/onboarding/upload';
           }
         } catch {
@@ -125,10 +122,7 @@ export default function SignIn() {
         let targetRoute = '/dashboard';
         try {
           const statusRes = await onboardStatus();
-          if (
-            statusRes?.status === 'not_started' ||
-            (!statusRes?.has_model && !['complete', 'completed', 'active'].includes(statusRes?.status))
-          ) {
+          if (!statusRes?.has_model) {
             targetRoute = '/onboarding/upload';
           }
         } catch {

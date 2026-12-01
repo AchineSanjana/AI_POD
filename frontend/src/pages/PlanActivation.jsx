@@ -13,7 +13,7 @@ export default function PlanActivation() {
   }
   if (['active', 'trialing'].includes(planState.status?.status) &&
       ['starter', 'growth', 'scale'].includes(planState.status?.plan_code)) {
-    return <Navigate to="/dashboard/plans" replace />;
+    return <Navigate to="/welcome" replace />;
   }
 
   return <main style={{ minHeight: '100vh', padding: '32px 24px 60px' }}>
