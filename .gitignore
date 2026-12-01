@@ -60,3 +60,4 @@ dist/
 data/catalog/
 
 config/demo_saved_keys.json
+env.paddle-feature.local
