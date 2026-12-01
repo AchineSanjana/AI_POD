@@ -1573,7 +1573,10 @@
 
     const CONFIG = {
       baseUrl: resolveApiBase(),
-      publicKey: sanitizeTelcoKey(localStorage.getItem('telco_api_key')),
+      // When opened through the Vite frontend, use the public key of the
+      // signed-in dashboard account. A separate demo key can become stale or
+      // point to a different local backend and therefore a different catalog.
+      publicKey: sanitizeTelcoKey(localStorage.getItem('aipod_pk') || localStorage.getItem('telco_api_key')),
     };
 
     async function restoreSavedOfferKey() {
@@ -2019,7 +2022,7 @@
       renderRecommendations();
       renderStaticCatalog();
       if (CONFIG.publicKey === 'pk-telco-xxxx') {
-        status.textContent = 'Open Settings and enter your company public key to see relevant deals on products.';
+        status.textContent = 'Open this demo at the dashboard address /telco, or enter your company public key in Settings.';
         return;
       }
       status.textContent = 'Finding relevant deals for this subscriber...';
@@ -2029,6 +2032,9 @@
         const response = await fetch(`${CONFIG.baseUrl}/v1/recommendations/offers?customer_id=${encodeURIComponent(customerId)}&top_n=3`, {
           headers: { 'X-API-Key': CONFIG.publicKey }
         });
+        if (response.status === 401 || response.status === 403) {
+          throw new Error('The demo public key is not valid for this server. Open the demo at the same address as your dashboard (/telco), or copy the current public key from API Keys into Settings');
+        }
         if (!response.ok) throw new Error(`Offer request failed (${response.status})`);
         const payload = await response.json();
         const offers = Array.isArray(payload.recommendations) ? payload.recommendations : [];
@@ -2038,8 +2044,8 @@
         renderRecommendations();
         renderStaticCatalog();
         status.textContent = offers.length
-          ? `${offers.length} ${payload.fallback ? 'popular' : 'relevant'} deal${offers.length === 1 ? '' : 's'} highlighted for subscriber ${customerId}. Product clicks update this selection.`
-          : 'Browse the catalog. No active deals match this subscriber right now.';
+          ? `${offers.length} ${payload.fallback ? 'popular' : 'relevant'} deal${offers.length === 1 ? '' : 's'} highlighted for subscriber ${customerId}. Only the highest-ranked deals are highlighted. Click a product card to make that subscriber's next selection more relevant.`
+          : 'No active promotions are available for this account. Add an offer in Dashboard > Catalogue, then refresh.';
       } catch (error) {
         if (version !== offerRequestVersion) return;
         status.textContent = `${error.message}. Check the public key and account plan in Settings.`;
