@@ -3,6 +3,7 @@ import { initializePaddle } from '@paddle/paddle-js';
 import { useSearchParams } from 'react-router-dom';
 import { Check, CreditCard, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { isPaddleScriptLoadError, paddleLoadErrorMessage } from '../../utils/paddleLoadError';
 import {
   createBillingPortalSession,
   changeBillingPlan,
@@ -64,6 +65,7 @@ export default function Plans() {
   const [message, setMessage] = useState('');
   const [awaitingUpgrade, setAwaitingUpgrade] = useState('');
   const [retry, setRetry] = useState(0);
+  const [scriptLoadFailed, setScriptLoadFailed] = useState(false);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -96,6 +98,7 @@ export default function Plans() {
     async function load() {
       setLoading(true);
       setMessage('');
+      setScriptLoadFailed(false);
       setPrices({});
       setPaddle(null);
       try {
@@ -140,7 +143,8 @@ export default function Plans() {
           setCatalog({ tiers: LOCAL_PREVIEW_TIERS, previewOnly: true });
           setMessage('Paddle sandbox pricing is offline. Start the billing service, then retry.');
         } else if (active) {
-          setMessage(error.message || 'Could not load Paddle sandbox prices.');
+          setScriptLoadFailed(isPaddleScriptLoadError(error));
+          setMessage(paddleLoadErrorMessage(error));
         }
       } finally {
         if (active) setLoading(false);
@@ -297,7 +301,7 @@ export default function Plans() {
       </div>}
 
       {message && <div className="billing-message" role="status">{message}
-        {!loading && !paddle && <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRetry((value) => value + 1)}>Retry prices</button>}
+        {!loading && !paddle && <button className="btn btn-secondary btn-sm" type="button" onClick={() => scriptLoadFailed ? window.location.reload() : setRetry((value) => value + 1)}>{scriptLoadFailed ? 'Reload page' : 'Retry prices'}</button>}
       </div>}
       <div className="billing-grid">
         {loading ? <p className="billing-loading">Loading localized Paddle prices…</p> :

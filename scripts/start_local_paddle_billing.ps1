@@ -2,7 +2,7 @@
 # Run from anywhere: .\scripts\start_local_paddle_billing.ps1
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$envFile = @('.env.paddle-feature.local', '.env.paddle-sandbox.local') |
+$envFile = @('.env.paddle-machine.local', '.env.paddle-feature.local', '.env.paddle-sandbox.local') |
     ForEach-Object { Join-Path $repo $_ } |
     Where-Object { Test-Path -LiteralPath $_ } |
     Select-Object -First 1
@@ -25,17 +25,24 @@ if (-not $configuredPort) { $configuredPort = '8080' }
 if ($configuredPort -notmatch '^\d{1,5}$' -or [int]$configuredPort -lt 1 -or [int]$configuredPort -gt 65535) {
     throw 'PADDLE_GATEWAY_PORT must be a valid TCP port.'
 }
-$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$configuredPort)
-try {
-    $listener.Start()
-    $gatewayPort = [int]$configuredPort
-} catch {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $listener.Start()
-    $gatewayPort = $listener.LocalEndpoint.Port
-    Write-Host "Port $configuredPort is unavailable; using $gatewayPort for this local run."
-} finally {
-    $listener.Stop()
+$existingPort = docker compose --env-file $envName -f compose.paddle-sandbox.yml port gateway 80 2>$null
+if ($LASTEXITCODE -eq 0 -and $existingPort -match ':(\d+)\s*$') {
+    # Keep the running gateway port during recovery so existing local accounts
+    # and browser sessions are not interrupted by a gateway recreation.
+    $gatewayPort = [int]$matches[1]
+} else {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$configuredPort)
+    try {
+        $listener.Start()
+        $gatewayPort = [int]$configuredPort
+    } catch {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $gatewayPort = $listener.LocalEndpoint.Port
+        Write-Host "Port $configuredPort is unavailable; using $gatewayPort for this local run."
+    } finally {
+        $listener.Stop()
+    }
 }
 $env:PADDLE_GATEWAY_PORT = [string]$gatewayPort
 Push-Location $repo
@@ -46,18 +53,28 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The additive billing schema could not be applied.' }
     docker compose --env-file $envName -f compose.paddle-sandbox.yml up -d --build billing engine gateway
     if ($LASTEXITCODE -ne 0) { throw 'The Paddle sandbox stack could not start. Check docker compose logs.' }
-    docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel up -d tunnel
+    # Quick Tunnel URLs can expire while the container still reports "running".
+    # Start a new tunnel for each checkout testing session.
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel up -d --force-recreate tunnel
     if ($LASTEXITCODE -ne 0) { throw 'The local webhook tunnel could not start.' }
     $tunnelUrl = $null
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
         $tunnelLogs = docker compose --env-file $envName -f compose.paddle-sandbox.yml --profile tunnel logs --no-color --tail 80 tunnel 2>&1
         $urls = [regex]::Matches(($tunnelLogs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
-        if ($urls.Count -gt 0) { $tunnelUrl = $urls[$urls.Count - 1].Value; break }
+        if ($urls.Count -gt 0) {
+            $candidate = $urls[$urls.Count - 1].Value
+            try {
+                $health = Invoke-WebRequest -Uri "$candidate/health" -UseBasicParsing -TimeoutSec 5
+                if ($health.StatusCode -eq 200) { $tunnelUrl = $candidate; break }
+            } catch { }
+        }
         Start-Sleep -Seconds 2
     }
-    if (-not $tunnelUrl) { throw 'The tunnel did not publish a public URL. Check docker compose logs tunnel.' }
+    if (-not $tunnelUrl) { throw 'The tunnel did not provide a reachable public URL. Check docker compose logs tunnel.' }
     docker compose --env-file $envName -f compose.paddle-sandbox.yml exec -T billing python -m billing_service.sync_webhook "$tunnelUrl/v1/paddle/webhook"
     if ($LASTEXITCODE -ne 0) { throw 'Paddle webhook destination could not be synchronized.' }
+    docker compose --env-file $envName -f compose.paddle-sandbox.yml exec -T billing python -m billing_service.replay_pending
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check pending sandbox confirmations. Check Paddle notification permissions.' }
     Write-Host "Sandbox billing, engine, and React app are running at http://127.0.0.1:$gatewayPort."
     Write-Host 'Open that address, sign in, then check Plans and billing.'
 } finally {

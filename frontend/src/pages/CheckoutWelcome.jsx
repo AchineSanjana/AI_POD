@@ -12,6 +12,7 @@ export default function CheckoutWelcome() {
   const [nextRoute, setNextRoute] = useState('/onboarding/upload');
   const [delayed, setDelayed] = useState(false);
   const [error, setError] = useState('');
+  const [lastChecked, setLastChecked] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -21,6 +22,7 @@ export default function CheckoutWelcome() {
       try {
         const result = await getBillingStatus();
         if (cancelled) return;
+        setLastChecked(new Date());
         setError('');
         if (['active', 'trialing'].includes(result.status) &&
             ['starter', 'growth', 'scale'].includes(result.plan_code) && !result.stale) {
@@ -36,7 +38,10 @@ export default function CheckoutWelcome() {
           return;
         }
       } catch (caught) {
-        if (!cancelled) setError(caught.message || 'Could not check your subscription yet.');
+        if (!cancelled) {
+          setLastChecked(new Date());
+          setError(caught.message || 'Could not check your subscription yet.');
+        }
       }
       attempts += 1;
       if (!cancelled) {
@@ -58,9 +63,12 @@ export default function CheckoutWelcome() {
         {plan
           ? `Paddle confirmed your ${plan.plan_code === 'growth' ? 'Pro' : plan.plan_code === 'scale' ? 'Advanced' : 'Starter'} ${plan.status === 'trialing' ? 'trial' : 'subscription'}.`
           : error || (delayed
-            ? 'Paddle confirmation is taking longer than expected. We are still checking automatically and will continue as soon as your plan is ready.'
+            ? 'Paddle has not confirmed this subscription yet. We are still checking. Do not repeat checkout while its result is uncertain; ask your account administrator to check the sandbox webhook delivery in Paddle Events > Notifications.'
             : 'Waiting for Paddle to confirm your subscription. You will continue automatically when your plan is ready.')}
       </p>
+      {!plan && delayed && lastChecked && <p style={{ color:'var(--text-secondary)', fontSize:13 }}>
+        Last checked at {lastChecked.toLocaleTimeString()}.
+      </p>}
       {plan ? <Link className="btn btn-primary" to={nextRoute}>{nextRoute.startsWith('/onboarding') ? 'Continue to onboarding' : 'Open dashboard'}</Link>
         : null}
     </section>
