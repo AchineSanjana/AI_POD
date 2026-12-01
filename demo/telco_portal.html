@@ -1860,7 +1860,7 @@
       const category = item.category || meta.category || 'Products';
       const description = item.description || meta.desc || 'Explore this product in the demo catalog.';
       const icon = meta.icon || PRODUCT_CATEGORY_ICONS[category] || '🛍️';
-      const offer = offerForProduct(pid);
+      const offer = offerForProduct(pid) || (item.offer ? { offer: item.offer } : null);
       const regular = item.price ?? offer?.offer?.regular_price;
       const regularText = formatCatalogPrice(regular) || meta.price || '';
       const offerText = offer ? formatCatalogPrice(offer.offer.offer_price) : '';
@@ -2021,7 +2021,7 @@
       currentOfferRecId = null;
       renderRecommendations();
       renderStaticCatalog();
-      if (CONFIG.publicKey === 'pk-telco-xxxx') {
+      if (isKeyPlaceholder(CONFIG.publicKey)) {
         status.textContent = 'Open this demo at the dashboard address /telco, or enter your company public key in Settings.';
         return;
       }
