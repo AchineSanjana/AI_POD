@@ -19,6 +19,7 @@
 .billing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
 .billing-card { position: relative; padding: 28px; display: flex; flex-direction: column; min-width: 0; }
 .billing-featured { border-color: rgba(129,140,248,.55); box-shadow: 0 0 28px rgba(59,130,246,.11); }
+.billing-selected { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,.22); }
 .billing-popular { position: absolute; top: -11px; right: 20px; border-radius: 99px; padding: 5px 10px; background: var(--accent-grad); color: #fff; font-size: 10px; font-weight: 800; letter-spacing: .1em; }
 .billing-card h4 { font-size: 22px; margin: 0 0 5px; }
 .billing-description { min-height: 46px; margin-bottom: 22px; }

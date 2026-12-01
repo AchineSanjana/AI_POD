@@ -27,16 +27,28 @@ import ModelStatus     from './pages/dashboard/ModelStatus';
 import Analytics       from './pages/dashboard/Analytics';
 import Settings        from './pages/dashboard/Settings';
 import Plans           from './pages/dashboard/Plans';
+import PlanActivation  from './pages/PlanActivation';
 
-function PrivateRoute({ children }) {
-  const { user, loading } = useAuth();
+function planGrantsAccess(user, planState) {
+  return !user?.billing_required ||
+    (['active', 'trialing'].includes(planState.status?.status) &&
+      ['starter', 'growth', 'scale'].includes(planState.status?.plan_code));
+}
+
+function PrivateRoute({ children, requiresPlan = false }) {
+  const { user, loading, planState } = useAuth();
   if (loading) return (
     <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center' }}>
       <div style={{ width:40,height:40,borderRadius:'50%',border:'3px solid rgba(59,130,246,.2)',borderTopColor:'#3b82f6',animation:'spin 1s linear infinite' }}/>
       <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
-  return user ? children : <Navigate to="/signin" replace />;
+  if (!user) return <Navigate to="/signin" replace />;
+  if (requiresPlan && user.billing_required && !planState.status && planState.loading) return (
+    <div style={{ minHeight:'100vh', display:'grid', placeItems:'center' }}>Checking your subscription…</div>
+  );
+  if (requiresPlan && !planGrantsAccess(user, planState)) return <Navigate to="/activate-plan" replace />;
+  return children;
 }
 
 function UiRedirect() {
@@ -56,6 +68,7 @@ function AppRoutes() {
       <Route path="/signin"      element={<SignIn     />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
       <Route path="/welcome"     element={<PrivateRoute><CheckoutWelcome /></PrivateRoute>} />
+      <Route path="/activate-plan" element={<PrivateRoute><PlanActivation /></PrivateRoute>} />
       <Route path="/ui"          element={<UiRedirect />} />
       <Route path="/demo"        element={<UiRedirect />} />
 
@@ -70,7 +83,7 @@ function AppRoutes() {
       </Route>
 
       {/* Dashboard — protected */}
-      <Route path="/dashboard" element={<PrivateRoute><DashboardLayout /></PrivateRoute>}>
+      <Route path="/dashboard" element={<PrivateRoute requiresPlan><DashboardLayout /></PrivateRoute>}>
         <Route index              element={<Overview    />} />
         <Route path="catalog"     element={<Catalog     />} />
         <Route path="keys"        element={<ApiKeys     />} />

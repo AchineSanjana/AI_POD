@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import '../pages/dashboard/Plans.css';
 
 export default function PublicPlans() {
-  const { user } = useAuth();
+  const { user, planState } = useAuth();
   const [interval, setInterval] = useState('month');
   const [catalog, setCatalog] = useState(null);
   const [prices, setPrices] = useState({});
@@ -59,7 +59,7 @@ export default function PublicPlans() {
           <div className="billing-price">{prices[tier.priceId[interval]]}</div>
           <span className="billing-period">per {interval === 'month' ? 'month' : 'year'} · Paddle localized total</span>
           <ul>{tier.features.map((feature) => <li key={feature}><Check size={15}/>{feature}</li>)}</ul>
-          <Link className="btn btn-primary" to={`${user ? '/dashboard/plans' : '/signup'}?plan=${tier.code}&interval=${interval}`}>Choose {tier.name}</Link>
+          <Link className="btn btn-primary" to={`${!user ? '/signup' : ['active', 'trialing'].includes(planState.status?.status) ? '/dashboard/plans' : '/activate-plan'}?plan=${tier.code}&interval=${interval}`}>Choose {tier.name}</Link>
         </article>)}
       </div>
       <p className="billing-footnote">Already have an account? <Link to="/signin">Sign in</Link> to manage your plan and billing.</p>

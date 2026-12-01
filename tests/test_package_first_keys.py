@@ -70,6 +70,27 @@ def test_training_keeps_demo_tenants_available(monkeypatch):
     require_package_for_training("telco_default")
 
 
+def test_account_session_cannot_bypass_plan_gate_for_admin_endpoints(monkeypatch):
+    monkeypatch.setenv("BILLING_PACKAGE_FIRST_KEYS", "true")
+    monkeypatch.setattr("src.accounts.session.verify_session_token", lambda token: {"account_id": "acc_one"})
+    monkeypatch.setattr("src.accounts.storage.get_account_by_id", lambda account_id: {"tenant_id": "company_one", "email_verified": True})
+    # The session account itself is authoritative even if the reverse tenant index is stale.
+    monkeypatch.setattr("src.accounts.storage.get_account_by_tenant_id", lambda tenant_id: None)
+    monkeypatch.setattr("src.monetization.access.paid_plan_allowed", lambda tenant_id: False)
+    with pytest.raises(Exception) as error:
+        get_tenant_for_admin_action(authorization="Bearer signed-session", x_api_key=None, x_session_token=None)
+    assert error.value.status_code == 403
+
+    monkeypatch.setattr("src.monetization.access.paid_plan_allowed", lambda tenant_id: True)
+    assert get_tenant_for_admin_action(authorization="Bearer signed-session", x_api_key=None, x_session_token=None) == "company_one"
+
+
+def test_activation_route_supports_browser_refresh():
+    with TestClient(app) as client:
+        response = client.get("/activate-plan")
+    assert response.status_code == 200
+
+
 def test_paddle_trial_and_scheduled_cancellation_keep_access_until_canceled(monkeypatch):
     today = datetime.now(timezone.utc).date()
     snapshot = {

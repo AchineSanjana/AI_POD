@@ -50,12 +50,12 @@ def is_real_tenant(tenant_id: str) -> bool:
     return True
 
 
-def require_package_for_account_key(tenant_id: str) -> None:
+def require_package_for_account_key(tenant_id: str, *, known_account: bool = False) -> None:
     """Reject issued account keys when their Paddle package is inactive."""
     if os.environ.get("BILLING_PACKAGE_FIRST_KEYS", "").lower() not in {"1", "true", "yes"}:
         return
     from src.accounts.storage import get_account_by_tenant_id
-    if tenant_id == "admin" or get_account_by_tenant_id(tenant_id) is None:
+    if tenant_id == "admin" or (not known_account and get_account_by_tenant_id(tenant_id) is None):
         return  # Built-in demo/system tenants have no company billing account.
     from src.monetization.access import paid_plan_allowed
     if not paid_plan_allowed(tenant_id):
@@ -450,6 +450,7 @@ def get_tenant_for_admin_action(
                 status_code=401,
                 detail="Account is not associated with any tenant",
             )
+        require_package_for_account_key(str(tenant_id), known_account=True)
         return str(tenant_id)
 
     # 3. Neither X-API-Key nor session token provided

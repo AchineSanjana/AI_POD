@@ -22,8 +22,9 @@ export default function OnboardingLayout() {
     return <div className="billing-loading" style={{ padding: 48 }}>Checking your plan…</div>;
   }
   if (!user) return <Navigate to="/signin" replace />;
-  if (user.billing_required && (!['active', 'trialing'].includes(planState.status?.status) || planState.status?.plan_code === 'trial')) {
-    return <Navigate to="/dashboard/plans" replace />;
+  if (user.billing_required && (!['active', 'trialing'].includes(planState.status?.status) ||
+      !['starter', 'growth', 'scale'].includes(planState.status?.plan_code))) {
+    return <Navigate to="/activate-plan" replace />;
   }
 
   return (

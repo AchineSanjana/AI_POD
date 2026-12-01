@@ -53,7 +53,7 @@ export default function SignIn() {
         if (me?.billing_required) {
           const packageStatus = await getBillingStatus().catch(() => null);
           if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
-            navigate(`/dashboard/plans${planQuery}`);
+            navigate(`/activate-plan${planQuery}`);
             return;
           }
         }
@@ -118,7 +118,7 @@ export default function SignIn() {
         if (me?.billing_required) {
           const packageStatus = await getBillingStatus().catch(() => null);
           if (!['active', 'trialing'].includes(packageStatus?.status) || packageStatus?.plan_code === 'trial') {
-            navigate(`/dashboard/plans${planQuery}`);
+            navigate(`/activate-plan${planQuery}`);
             return;
           }
         }

@@ -79,7 +79,7 @@ export default function SignUp() {
             <span style={{ fontFamily:'Outfit', fontWeight:800, fontSize:24 }}>AI<span className="gradient-text">_POD</span></span>
           </Link>
           <h2 style={{ marginBottom: 8 }}>Create your account</h2>
-          <p style={{ fontSize: 14 }}>Create your account to start your selected plan and its seven day trial.</p>
+          <p style={{ fontSize: 14 }}>Create your account, verify your email, then complete checkout to unlock onboarding and the dashboard.</p>
         </div>
 
         {/* Card */}

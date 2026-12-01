@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Clock3 } from 'lucide-react';
-import { getBillingStatus } from '../api/client';
+import { getBillingStatus, onboardStatus } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import AccountPlanIdentity from '../components/AccountPlanIdentity';
 
 export default function CheckoutWelcome() {
+  const navigate = useNavigate();
   const { refreshPlan } = useAuth();
   const [plan, setPlan] = useState(null);
+  const [nextRoute, setNextRoute] = useState('/onboarding/upload');
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -21,10 +23,19 @@ export default function CheckoutWelcome() {
         const result = await getBillingStatus();
         if (cancelled) return;
         setError('');
-        if (['active', 'trialing'].includes(result.status) && !result.stale) {
-          refreshPlan().catch(() => {});
+        if (['active', 'trialing'].includes(result.status) &&
+            ['starter', 'growth', 'scale'].includes(result.plan_code) && !result.stale) {
+          await refreshPlan();
+          if (cancelled) return;
+          const onboarding = await onboardStatus().catch(() => null);
+          if (cancelled) return;
+          const needsOnboarding = onboarding?.status === 'not_started' ||
+            (!onboarding?.has_model && !['complete', 'completed', 'active'].includes(onboarding?.status));
+          const route = needsOnboarding ? '/onboarding/upload' : '/dashboard';
+          setNextRoute(route);
           setPlan(result);
           setChecking(false);
+          timer = window.setTimeout(() => navigate(route, { replace: true }), 1600);
           return;
         }
       } catch (caught) {
@@ -38,7 +49,7 @@ export default function CheckoutWelcome() {
     }
     check();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [refreshPlan, retry]);
+  }, [refreshPlan, navigate, retry]);
 
   return <main style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24 }}>
     <div style={{ position:'fixed', top:20, right:24 }}><AccountPlanIdentity /></div>
@@ -53,7 +64,7 @@ export default function CheckoutWelcome() {
             ? 'Paddle sends a signed confirmation to the server. Your plan will appear here when it arrives.'
             : 'Confirmation is taking longer than expected. This page will keep checking automatically. Please do not complete another checkout while the payment is being confirmed.')}
       </p>
-      {plan ? <Link className="btn btn-primary" to="/dashboard/keys">Claim your API keys</Link>
+      {plan ? <Link className="btn btn-primary" to={nextRoute}>{nextRoute.startsWith('/onboarding') ? 'Continue to onboarding' : 'Open dashboard'}</Link>
         : <button className="btn btn-primary" type="button" disabled={checking}
             onClick={() => { setError(''); setChecking(true); setRetry(value => value + 1); }}>
             {checking ? 'Checking confirmation…' : 'Check again'}

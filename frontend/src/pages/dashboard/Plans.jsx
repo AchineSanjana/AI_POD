@@ -309,7 +309,7 @@ export default function Plans() {
             const mixedChange = changingFrequency && tierIndex !== activeTierIndex;
             const isUpgrade = hasPlan && tierIndex > activeTierIndex;
             const isDowngrade = hasPlan && tierIndex < activeTierIndex;
-            return <article className={`card billing-card ${tier.code === 'growth' ? 'billing-featured' : ''}`} key={tier.code}>
+            return <article className={`card billing-card ${tier.code === 'growth' ? 'billing-featured' : ''} ${!hasPlan && chosenPlan === tier.code ? 'billing-selected' : ''}`} key={tier.code}>
               {tier.code === 'growth' && <span className="billing-popular">POPULAR</span>}
               <h4>{tier.name}</h4>
               <p className="billing-description">{tier.description}</p>

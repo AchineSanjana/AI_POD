@@ -383,6 +383,7 @@ def demo_ui_portal():
 @app.get("/signin", response_class=HTMLResponse)
 @app.get("/verify-email", response_class=HTMLResponse)
 @app.get("/welcome", response_class=HTMLResponse)
+@app.get("/activate-plan", response_class=HTMLResponse)
 @app.get("/dashboard", response_class=HTMLResponse)
 @app.get("/dashboard/{full_path:path}", response_class=HTMLResponse)
 @app.get("/onboarding/{full_path:path}", response_class=HTMLResponse)
