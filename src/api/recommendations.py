@@ -31,7 +31,6 @@ from src.catalog.offer_signals import customer_offer_signals
 from src.catalog.promotions import active_offer, rank_offers
 from src.monetization.access import personalization_allowed
 from src.similarity import find_similar_products
-from src.similarity.demo_catalog import TelcoDemoStorage
 from src.storage import get_storage_backend
 from src.storage.base_storage import StorageBackend
 from src.telemetry import record_recommendation
@@ -694,7 +693,6 @@ def get_similar_products(
     top_n: int = Query(4, ge=1, le=20, description="Number of similar products to return (1-20)"),
     same_category: bool = Query(True, description="Restrict similar products to same category"),
     max_price_ratio: float = Query(2.0, ge=0.0, description="Filter candidates by price ratio (0 to disable)"),
-    demo_catalog: str | None = Query(None, description="Use the Telco demo catalog only when this account has no matching products"),
     request: Request = None,
     tenant_id: str = Depends(get_current_tenant),
 ) -> dict[str, Any]:
@@ -709,23 +707,6 @@ def get_similar_products(
         same_category=same_category,
         max_price_ratio=max_price_ratio,
     )
-    if demo_catalog not in (None, "telco"):
-        raise HTTPException(status_code=400, detail="Unknown demo catalog")
-    if demo_catalog == "telco" and not result.get("similar") and result.get("reason") == "unknown_product":
-        # Keep the demo useful before a company uploads its own catalog. This
-        # fixture runs through the same similarity engine under a separate
-        # cache key and never writes to or reads another tenant's data.
-        demo_tenant = f"__telco_demo__{tenant_id}"
-        result = find_similar_products(
-            tenant_id=demo_tenant,
-            product_id=clean_pid,
-            top_n=top_n,
-            same_category=same_category,
-            max_price_ratio=max_price_ratio,
-            storage=TelcoDemoStorage(demo_tenant),
-        )
-        result["tenant_id"] = tenant_id
-        result["catalog_source"] = "telco_sample"
 
     latency_ms = (time.perf_counter() - start_t) * 1000.0
 

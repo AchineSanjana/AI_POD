@@ -72,7 +72,6 @@ class SimilarProductsResponse(BaseModel):
     tenant_id: str = Field(..., description="Authenticated tenant identifier")
     product_id: str = Field(..., description="Target product identifier queried")
     product_name: str = Field(..., description="Target product name")
-    catalog_source: str = Field("account", description="account or telco_sample")
     similar: list[SimilarProductItem] = Field(
         default_factory=list, description="Ranked list of similar products"
     )
