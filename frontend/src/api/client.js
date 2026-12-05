@@ -103,10 +103,6 @@ export const verifyEmail = ({ email, code }) =>
   request('/accounts/verify-email', { method: 'POST', body: JSON.stringify({ email, code }) });
 export const resendVerification = ({ email }) =>
   request('/accounts/resend-verification', { method: 'POST', body: JSON.stringify({ email }) });
-export const getLastVerification = (email) =>
-  request(`/accounts/last-verification?email=${encodeURIComponent(email)}`).catch(() =>
-    request(`/accounts/dev/last-verification?email=${encodeURIComponent(email)}`)
-  );
 export const getMe = (explicitToken) => {
   const token = explicitToken || getToken();
   return request('/accounts/me', token ? { headers: { Authorization: `Bearer ${token}` } } : {});
