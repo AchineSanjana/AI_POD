@@ -26,7 +26,7 @@
         return;
       }
       try {
-        const response = await fetch('/v1/accounts/paddle/client-config', { cache: 'no-store' });
+        const response = await fetch('/v1/billing/public-catalog', { cache: 'no-store' });
         if (!response.ok) throw new Error('Paddle Checkout is temporarily unavailable.');
         const config = await response.json();
         if (config.environment !== 'sandbox' || !/^test_/.test(config.client_token || '') || !window.Paddle) {

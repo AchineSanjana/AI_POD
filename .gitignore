@@ -10,6 +10,7 @@ __pycache__/
 .env.paddle-sandbox.local
 .env.paddle-feature.local
 .env.paddle-machine.local
+.env.paddle-demo.local
 config/tenants_auth.local.yaml
 config/shopify_connections.local.yaml
 config/accounts.local.yaml
